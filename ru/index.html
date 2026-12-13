@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>sightSDD · Разработка по спецификациям для разработчиков и AI-агентов</title>
+<meta name="description" content="Проверьте функцию «Избранное» в браузере, сравните шаблоны Markdown с платформой на Python и скачайте sightSDD на русском или английском.">
+<meta property="og:title" content="sightSDD · Разработка по спецификациям для разработчиков и AI-агентов">
+<meta property="og:description" content="Проверьте функцию «Избранное» в браузере, сравните шаблоны Markdown с платформой на Python и скачайте sightSDD на русском или английском.">
+<meta property="og:url" content="https://cunopsys.github.io/sightSDD/ru/">
+<link rel="canonical" href="https://cunopsys.github.io/sightSDD/ru/">
+<link rel="alternate" hreflang="en" href="https://cunopsys.github.io/sightSDD/">
+<link rel="alternate" hreflang="ru" href="https://cunopsys.github.io/sightSDD/ru/">
+<link rel="stylesheet" href="../style.css">
+<script src="../demo.js" defer></script>
+</head>
+<body>
+<header><a class="brand" href="../ru/"><svg aria-hidden="true" viewBox="0 0 36 36" width="32" height="32"><rect width="36" height="36" rx="10" fill="#163a34"/><path d="M8 13l10-6 10 6-10 6z" fill="#bef483"/><path d="M8 18l10 6 10-6M8 23l10 6 10-6" fill="none" stroke="#bef483" stroke-width="2.3" stroke-linejoin="round"/></svg>sightSDD</a>
+<nav><a href="#choose">Редакции</a><a href="https://github.com/Cunopsys/sightSDD/blob/main/README.ru.md">GitHub<span aria-hidden="true"> ↗</span></a><a class="lang" hreflang="en" lang="en" href="../">English</a></nav></header>
+<main>
+<section class="hero"><div>
+<div class="eyebrow"><i></i> Spec-Driven Development</div>
+<h1>От запроса до<br><em>приёмки.</em></h1>
+<p>Договоритесь, как должна работать функция, до начала разработки. В sightSDD разработчики и AI-агенты хранят требования, задачи и результаты проверок рядом с кодом в Git.</p>
+<div class="links"><a class="cta" href="#demo">Попробовать пример ↓</a><a href="#choose">Скачать sightSDD</a></div>
+</div>
+<div class="flow">
+<div class="flowtop"><span class="dot"></span> feat-favorites <span> / </span> процесс</div>
+<ol>
+<li><span>01</span><div><strong>Запрос</strong><p>«Хочу отложить рюкзак на потом».</p></div></li><li><span>02</span><div><strong>Спецификация</strong><p>После повторного входа я вижу тот же рюкзак.</p></div></li><li><span>03</span><div><strong>Параллельные задачи</strong><p>Добавить кнопку<b> + </b>Сохранить список</p></div></li><li><span>04</span><div><strong>Приёмка</strong><p>Сохранить → войти снова → сверить список</p></div></li>
+</ol></div></section>
+<section id="demo">
+<div class="lead">
+<div class="eyebrow"><i></i> Интерактивный пример</div>
+<h2>Можно ли верить сердечку?</h2>
+<p>Сердечко закрасилось. Сохранил ли магазин ваш выбор? Войдите снова и проверьте. Потом повторите те же шаги с ошибкой.</p>
+</div>
+<div class="lab">
+<div class="store">
+<div class="storehead"><strong>Магазин</strong><span>Избранное <b id="count">0</b></span></div>
+<div class="product"><img src="../pack.svg" alt="Зелёный походный рюкзак" width="170" height="168"><div>
+<small>РЮКЗАК</small><h3>Ridge 24</h3>
+<button id="heart" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><path d="M12 21 3 12C-3 5 6-1 12 6 18-1 27 5 21 12Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>В избранное</span></button>
+</div></div>
+<label><input type="checkbox" id="bug"> Включить ошибку потери избранного</label>
+</div>
+<div class="check"><div class="eyebrow">REQ-01 <span> / </span> Проверка</div>
+<h3>После повторного входа рюкзак остаётся в избранном.</h3>
+<p id="result" role="status">Шаг 1. Добавьте рюкзак в избранное кнопкой с сердечком.</p>
+<div class="links"><button id="login" class="cta" disabled>Выйти и войти снова</button><button class="reset" id="reset">Сначала</button></div>
+</div></div>
+<noscript>Для примера включите JavaScript.</noscript>
+<p class="fine">Это модель магазина в браузере. Она работает без аккаунта и сервера. При обновлении страницы пример начнётся заново.</p>
+<details><summary>Как разделить работу между тремя участниками?</summary>
+<p>Сначала согласуйте формат записи. Один разработчик делает кнопку в карточке товара, второй сохраняет список в профиле. Третий участник проверяет сценарий с повторным входом. Если обе задачи меняют один модуль, укажите его как общий ресурс. Сервис координации учитывает пересечение, когда участник берёт задачу.</p>
+</details></section>
+<section id="choose"><h2>Выберите редакцию</h2>
+<div class="cards">
+<article><div class="eyebrow">01 · Markdown</div>
+<h3>Шаблоны</h3>
+<p>Начните с Git и текстового редактора. Скопируйте шаблоны в проект и проверяйте изменения вместе.</p>
+<a class="cta" href="https://github.com/Cunopsys/sightSDD-templates/releases/latest/download/sightSDD-templates-ru.zip">Скачать русский ZIP<span aria-hidden="true"> ↗</span></a>
+<div class="under"><a href="https://github.com/Cunopsys/sightSDD-templates/blob/main/README.ru.md">Инструкция</a><a href="https://github.com/Cunopsys/sightSDD-templates/issues/new">Оставить отзыв</a></div></article><article><div class="eyebrow">02 · Python 3.11+</div>
+<h3>Платформа</h3>
+<p>Создавайте проекты и проверяйте спецификации из терминала. При необходимости подключите граф зависимостей и координацию задач.</p>
+<a class="cta" href="https://github.com/Cunopsys/sightSDD/releases/latest">Скачать выпуск RU/EN<span aria-hidden="true"> ↗</span></a>
+<div class="under"><a href="https://github.com/Cunopsys/sightSDD/blob/main/README.ru.md">Инструкция</a><a href="https://github.com/Cunopsys/sightSDD/issues/new">Оставить отзыв</a></div></article>
+</div></section>
+</main>
+<footer><span>sightSDD</span><a href="https://github.com/Cunopsys/sightSDD-templates">GitHub · Шаблоны</a><a href="https://github.com/Cunopsys/sightSDD">GitHub · Платформа</a></footer>
+</body></html>

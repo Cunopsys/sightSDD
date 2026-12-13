@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>sightSDD · Spec-driven development for developers and AI agents</title>
+<meta name="description" content="Try an interactive acceptance test, compare the Markdown templates with the Python CLI, and download sightSDD in English or Russian.">
+<meta property="og:title" content="sightSDD · Spec-driven development for developers and AI agents">
+<meta property="og:description" content="Try an interactive acceptance test, compare the Markdown templates with the Python CLI, and download sightSDD in English or Russian.">
+<meta property="og:url" content="https://cunopsys.github.io/sightSDD/">
+<link rel="canonical" href="https://cunopsys.github.io/sightSDD/">
+<link rel="alternate" hreflang="en" href="https://cunopsys.github.io/sightSDD/">
+<link rel="alternate" hreflang="ru" href="https://cunopsys.github.io/sightSDD/ru/">
+<link rel="stylesheet" href="./style.css">
+<script src="./demo.js" defer></script>
+</head>
+<body>
+<header><a class="brand" href="./"><svg aria-hidden="true" viewBox="0 0 36 36" width="32" height="32"><rect width="36" height="36" rx="10" fill="#163a34"/><path d="M8 13l10-6 10 6-10 6z" fill="#bef483"/><path d="M8 18l10 6 10-6M8 23l10 6 10-6" fill="none" stroke="#bef483" stroke-width="2.3" stroke-linejoin="round"/></svg>sightSDD</a>
+<nav><a href="#choose">Editions</a><a href="https://github.com/Cunopsys/sightSDD">GitHub<span aria-hidden="true"> ↗</span></a><a class="lang" hreflang="ru" lang="ru" href="ru/">Русский</a></nav></header>
+<main>
+<section class="hero"><div>
+<div class="eyebrow"><i></i> Spec-Driven Development</div>
+<h1>From a request<br>to a <em>testable spec.</em></h1>
+<p>Agree on what a feature should do before you write code. With sightSDD, developers and AI agents share requirements, tasks and test results in Git.</p>
+<div class="links"><a class="cta" href="#demo">Try the example ↓</a><a href="#choose">Get sightSDD</a></div>
+</div>
+<div class="flow">
+<div class="flowtop"><span class="dot"></span> feat-favorites <span> / </span> workflow</div>
+<ol>
+<li><span>01</span><div><strong>Request</strong><p>“Let shoppers save a backpack for later.”</p></div></li><li><span>02</span><div><strong>Specification</strong><p>After signing back in, I see the same backpack.</p></div></li><li><span>03</span><div><strong>Parallel tasks</strong><p>Add a heart button<b> + </b>Save the list</p></div></li><li><span>04</span><div><strong>Acceptance test</strong><p>Save → sign back in → check favorites</p></div></li>
+</ol></div></section>
+<section id="demo">
+<div class="lead">
+<div class="eyebrow"><i></i> Interactive example</div>
+<h2>Does the heart tell the truth?</h2>
+<p>A filled heart tells you the button works. To check that the store saved your choice, sign in again. Then try the same steps with a bug.</p>
+</div>
+<div class="lab">
+<div class="store">
+<div class="storehead"><strong>Trail shop</strong><span>Favorites <b id="count">0</b></span></div>
+<div class="product"><img src="./pack.svg" alt="Green hiking backpack" width="170" height="168"><div>
+<small>BACKPACK</small><h3>Ridge 24</h3>
+<button id="heart" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><path d="M12 21 3 12C-3 5 6-1 12 6 18-1 27 5 21 12Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Save</span></button>
+</div></div>
+<label><input type="checkbox" id="bug"> Simulate a bug that loses favorites</label>
+</div>
+<div class="check"><div class="eyebrow">REQ-01 <span> / </span> Acceptance test</div>
+<h3>The backpack stays in Favorites after I sign in again.</h3>
+<p id="result" role="status">Step 1. Save the backpack using the heart button.</p>
+<div class="links"><button id="login" class="cta" disabled>Sign out and back in</button><button class="reset" id="reset">Reset</button></div>
+</div></div>
+<noscript>Enable JavaScript for the demo.</noscript>
+<p class="fine">This simulation runs in your browser. It uses no account or server and resets when you refresh the page.</p>
+<details><summary>How would three contributors split this work?</summary>
+<p>Agree on the format of a favorite first. One developer builds the product button, a second saves the list in the account, and a reviewer checks the sign-in scenario above. If both tasks change the same module, list it as a shared resource. The platform can detect that overlap when a task is claimed.</p>
+</details></section>
+<section id="choose"><h2>Choose your workflow</h2>
+<div class="cards">
+<article><div class="eyebrow">01 · Markdown</div>
+<h3>Templates</h3>
+<p>Start with Git and a text editor. Copy the templates into your project and review changes together.</p>
+<a class="cta" href="https://github.com/Cunopsys/sightSDD-templates/releases/latest/download/sightSDD-templates-en.zip">Download English ZIP<span aria-hidden="true"> ↗</span></a>
+<div class="under"><a href="https://github.com/Cunopsys/sightSDD-templates">Read the guide</a><a href="https://github.com/Cunopsys/sightSDD-templates/issues/new">Give feedback</a></div></article><article><div class="eyebrow">02 · Python 3.11+</div>
+<h3>Platform</h3>
+<p>Create a project and check specs with the CLI. Add the dependency graph and task coordination when you need them.</p>
+<a class="cta" href="https://github.com/Cunopsys/sightSDD/releases/latest">Get the bilingual release<span aria-hidden="true"> ↗</span></a>
+<div class="under"><a href="https://github.com/Cunopsys/sightSDD">Read the guide</a><a href="https://github.com/Cunopsys/sightSDD/issues/new">Give feedback</a></div></article>
+</div></section>
+</main>
+<footer><span>sightSDD</span><a href="https://github.com/Cunopsys/sightSDD-templates">GitHub · Templates</a><a href="https://github.com/Cunopsys/sightSDD">GitHub · Platform</a></footer>
+</body></html>
