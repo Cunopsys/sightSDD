@@ -4,7 +4,11 @@
 
 **Spec-driven development for developers and AI agents**
 
+[Download the latest release](https://github.com/Cunopsys/sightSDD/releases/latest) · [Try the interactive example](https://cunopsys.github.io/sightSDD/#demo) · [Compare editions](https://cunopsys.github.io/sightSDD/#choose)
+
 With sightSDD, you describe how a feature should work and agree on how to test it before you start coding. Requirements, tasks and test results live in Git alongside the code. The `sdd` command creates documents from templates and checks that they contain the information needed for review.
+
+**Which edition should I use?** This repository contains the Python CLI for checking specs. You can also run the dependency graph and coordination service when several contributors work in parallel. For a workflow with just Git and a text editor, start with the [Markdown templates](https://github.com/Cunopsys/sightSDD-templates).
 
 ## Example request
 
@@ -22,7 +26,7 @@ A developer or an AI agent can work from this description. If two contributors n
 
 **Joining a project that already uses sightSDD?** Open its `README.md`. You’ll find the agent instructions in `AGENTS.md` and a sample first prompt in `SDD/PROMPT.md`. You can skip project creation.
 
-**Trying sightSDD on a new project?** Extract the sightSDD archive and open a terminal in the folder containing `pyproject.toml`. Activate a virtual environment with Python 3.11 or later. You can create the project folder without Docker.
+**Trying sightSDD on a new project?** Download the bilingual ZIP from the [latest release](https://github.com/Cunopsys/sightSDD/releases/latest). Extract it and open a terminal in the folder containing `pyproject.toml`. Activate a virtual environment with Python 3.11 or later. You can create the project folder without Docker.
 
 1. Install the core package with `python -m pip install .`
 2. Run `sdd version` to check the installation.
