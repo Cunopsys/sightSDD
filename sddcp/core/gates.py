@@ -13,6 +13,7 @@ emit (только `mr`; в режиме approvals события публику
   commit, doc}` в координацию для каждого документа со сменой статуса (holder `ci/<CI_PIPELINE_ID>`),
   последняя смена в диапазоне выигрывает. Best-effort.
 """
+
 from __future__ import annotations
 
 import os
@@ -22,12 +23,13 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..i18n import tr
 from . import common as sdd
 from .hooks import GitError, GitMissing, git, git_failure, git_top, range_base
 
 GATE_STATUSES = ("approved", "done")
 AGENT_TRAILER_RE = re.compile(r"^(lease|session):\s*\S", re.IGNORECASE | re.MULTILINE)
-PREFIX = re.escape(sdd.sdd_prefix())   # `SDD/` или `` (раскладка с AGENTS.md в корне репозитория)
+PREFIX = re.escape(sdd.sdd_prefix())  # `SDD/` или `` (раскладка с AGENTS.md в корне репозитория)
 # Популяция гейтовых документов. Одна с `validate.gate_candidates()` — сверяет тест.
 # Реестр `specs/resources.md` — свой гейт `registry`,
 # и без него джоб `sdd-gates` не видел бы самый частый гейт репозитория.
@@ -35,8 +37,10 @@ PREFIX = re.escape(sdd.sdd_prefix())   # `SDD/` или `` (раскладка с
 # `commit-msg` отклонял настоящий гейт-коммит («путь не является гейтуемым документом»), а `parse_status_changes`
 # не собрал бы смену статуса, то есть и протащенный в обход гейт приёмке был бы невидим. Приставка обязательна:
 # `{PREFIX}AGENTS.md` — документ процесса, корневой `AGENTS.md` репозитория — указатель на него и не гейтуется.
-GATE_DOC_RE = re.compile(rf"^{PREFIX}(specs/[^/]+/(requirements|spec|plan)\.md|specs/(constitution|architecture|resources)\.md|prd/core\.md|AGENTS\.md)$")
-SPEC_DOC_RE = re.compile(rf"^{PREFIX}specs/[^/]+/[^/]+\.md$")   # документ внутри каталога спеки
+GATE_DOC_RE = re.compile(
+    rf"^{PREFIX}(specs/[^/]+/(requirements|spec|plan)\.md|specs/(constitution|architecture|resources)\.md|prd/core\.md|AGENTS\.md)$"
+)
+SPEC_DOC_RE = re.compile(rf"^{PREFIX}specs/[^/]+/[^/]+\.md$")  # документ внутри каталога спеки
 NEUTRAL_RE = re.compile(rf"^{PREFIX}(specs/INDEX\.md|adr/INDEX\.md|specs/[^/]+/journal\.md|approvals/.*)$")
 # Обход приёмки — только явным трейлером гейт-коммита: он остаётся в истории и виден в выводе.
 BYPASS_RE = re.compile(r"^Gate-Bypass:\s*(?P<why>\S+)\s*$", re.IGNORECASE | re.MULTILINE)
@@ -60,7 +64,7 @@ class StatusChange:
     path: str
     old: str
     new: str
-    only_status: bool          # дифф файла — только строка status:
+    only_status: bool  # дифф файла — только строка status:
 
 
 def spec_id_of(path: str) -> str:
@@ -77,9 +81,15 @@ def spec_id_of(path: str) -> str:
     осталось бы незамеченным до первого гейта.
     """
     if not GATE_DOC_RE.match(path):
-        raise ValueError(f"цели события нет: {path} не является гейтуемым документом "
-                         f"(население — GATE_DOC_RE, оно же validate.gated_doc_candidates())")
-    parts = path[len(sdd.sdd_prefix()):].split("/")   # specs/<id>/x.md | specs/<имя>.md | prd/core.md | AGENTS.md
+        raise ValueError(
+            tr(
+                "core.gates.spec_id_of.1",
+                "цели события нет: {path} не является гейтуемым документом (население — GATE_DOC_RE, оно же "
+                "validate.gated_doc_candidates())",
+                path=path,
+            )
+        )
+    parts = path[len(sdd.sdd_prefix()) :].split("/")  # specs/<id>/x.md | specs/<имя>.md | prd/core.md | AGENTS.md
     if parts[0] == "prd":
         return "prd"
     if len(parts) == 1:
@@ -88,14 +98,18 @@ def spec_id_of(path: str) -> str:
         # слово, и цель `approve agents` названа им же.
         return parts[0].rsplit(".", 1)[0].lower()
     if len(parts) == 2:
-        name = parts[1].rsplit(".", 1)[0]   # constitution | architecture | resources
-        return "registry" if name == "resources" else name   # цель реестра — `registry`: одно имя с `sdd approve registry`
+        name = parts[1].rsplit(".", 1)[0]  # constitution | architecture | resources
+        return (
+            "registry" if name == "resources" else name
+        )  # цель реестра — `registry`: одно имя с `sdd approve registry`
     return parts[1]
 
 
 def commits(base: str, head: str) -> list[Commit]:
     out: list[Commit] = []
-    raw = git("log", "--no-merges", "--reverse", "--format=%x01%H%x02%an%x02%ae%x02%B", "--name-only", f"{base}..{head}")
+    raw = git(
+        "log", "--no-merges", "--reverse", "--format=%x01%H%x02%an%x02%ae%x02%B", "--name-only", f"{base}..{head}"
+    )
     for chunk in raw.split("\x01")[1:]:
         header, _, tail = chunk.partition("\n")
         parts = header.split("\x02")
@@ -106,7 +120,9 @@ def commits(base: str, head: str) -> list[Commit]:
         if len(blocks) > 1:
             files = [f.strip() for f in blocks[-1].splitlines() if f.strip()]
             body_lines = blocks[:-1]
-        elif blocks and blocks[0] and all("/" in x or "." in x for x in blocks[0].splitlines()) and not parts[3].strip():
+        elif (
+            blocks and blocks[0] and all("/" in x or "." in x for x in blocks[0].splitlines()) and not parts[3].strip()
+        ):
             files = [f.strip() for f in blocks[0].splitlines() if f.strip()]
         message = (parts[3] if len(parts) > 3 else "") + "\n" + "\n\n".join(body_lines)
         out.append(Commit(sha, an, ae, message.strip(), files))
@@ -119,9 +135,9 @@ def commits(base: str, head: str) -> list[Commit]:
 # разных случая отсутствия. Всё, что сюда не попало, — ошибка среды и обязано падать: живой отказ
 # «fatal: … Filename too long» ни одной из этих форм не совпадает.
 BLOB_ABSENT = (
-    "does not exist in",            # путь отсутствует в валидной ревизии
-    "invalid object name",          # ревизии нет: родитель root-коммита, опечатка в ref
-    "exists on disk, but not in",   # ревизия синтаксически годна, но объекта с таким именем нет
+    "does not exist in",  # путь отсутствует в валидной ревизии
+    "invalid object name",  # ревизии нет: родитель root-коммита, опечатка в ref
+    "exists on disk, but not in",  # ревизия синтаксически годна, но объекта с таким именем нет
 )
 
 
@@ -221,8 +237,11 @@ def final_status_changes(base: str, head: str) -> dict[str, tuple[str, str]]:
     # как деревья), поэтому видны merge-коммиты, squash и конфликт-резолюшн. Три точки (от merge-base)
     # ответили бы на другой вопрос — «что сделала ветка» — и пропустили бы правку, внесённую при слиянии
     # (каждое место называет свой вопрос).
-    changed = [p.strip() for p in git("diff", "--name-only", f"{base}..{head}", "--", f":/{sdd.sdd_prefix()}").splitlines()
-               if GATE_DOC_RE.match(p.strip())]
+    changed = [
+        p.strip()
+        for p in git("diff", "--name-only", f"{base}..{head}", "--", f":/{sdd.sdd_prefix()}").splitlines()
+        if GATE_DOC_RE.match(p.strip())
+    ]
     # `git diff --name-only` считает изменением и отметку `[x]` в секции DONE; по существу это не правка, и
     # спрашивать об этом надо тем же ответчиком, что и правило «правка после гейта»
     changed = [p for p in changed if substantive_change(base, head, p)]
@@ -239,9 +258,19 @@ def owner_of(commit: Commit, path: str, ref: str | None = None) -> str:
     диапазон — тот, кого база и знала."""
     owner, source = sdd.owner_record(path, sdd.RevisionSource(ref or commit.sha))
     if owner:
-        if source != path:   # документ спеки без owner: — владелец спеки из главного документа, а не первый автор каталога:
-            print(f"[warn] {path}: owner: не задан в самом документе — владелец взят из главного документа "  # у переданной
-                  f"спеки {source} ({normalize_person(owner)}); это норма")            # спеки первый автор — ревьюер
+        if (
+            source != path
+        ):  # документ спеки без owner: — владелец спеки из главного документа, а не первый автор каталога:
+            print(
+                tr(
+                    "core.gates.owner_of.1",
+                    "[warn] {path}: owner: не задан в самом документе — владелец взят из главного документа спеки "
+                    "{source} ({normalize_person}); это норма",
+                    path=path,
+                    source=source,
+                    normalize_person=normalize_person(owner),
+                )
+            )  # спеки первый автор — ревьюер
         return normalize_person(owner)
 
     # НОВАЯ спека: документа нет в базе диапазона, потому что каталог создан ВНУТРИ этого же диапазона.
@@ -257,9 +286,25 @@ def owner_of(commit: Commit, path: str, ref: str | None = None) -> str:
     if ref is not None and not blob(ref, path).strip():
         fresh, fresh_source = sdd.owner_record(path, sdd.RevisionSource(commit.sha))
         if fresh:
-            where = "" if fresh_source == path else f" (из главного документа {fresh_source})"
-            print(f"[warn] {path}: документа нет в базе диапазона — спека новая, владелец читается в ревизии "
-                  f"гейта{where}: {normalize_person(fresh)}")
+            where = (
+                ""
+                if fresh_source == path
+                else tr(
+                    "core.gates.owner_of.2",
+                    " (из главного документа {fresh_source})",
+                    fresh_source=fresh_source,
+                )
+            )
+            print(
+                tr(
+                    "core.gates.owner_of.3",
+                    "[warn] {path}: документа нет в базе диапазона — спека новая, владелец читается в ревизии "
+                    "гейта{where}: {normalize_person}",
+                    path=path,
+                    where=where,
+                    normalize_person=normalize_person(fresh),
+                )
+            )
             return normalize_person(fresh)
 
     # каталог спеки — её первый коммит; одиночный документ (реестр, конституция, PRD) — первый коммит самого файла,
@@ -267,8 +312,16 @@ def owner_of(commit: Commit, path: str, ref: str | None = None) -> str:
     scope = path.rsplit("/", 1)[0] if SPEC_DOC_RE.match(path) else path
     first = git("log", "--diff-filter=A", "--format=%an", "--", f":/{scope}").strip().splitlines()
     owner = first[-1] if first else ""
-    print(f"[warn] {path}: ВЛАДЕЛЕЦ НЕ ОБЪЯВЛЕН НИГДЕ — гейт сверяется с автором первого коммита {scope} "
-          f"({owner or '?'}); это фолбэк, а не норма: объявленного владельца найти не удалось")
+    print(
+        tr(
+            "core.gates.owner_of.4",
+            "[warn] {path}: ВЛАДЕЛЕЦ НЕ ОБЪЯВЛЕН НИГДЕ — гейт сверяется с автором первого коммита {scope} ({value3}); "
+            "это фолбэк, а не норма: объявленного владельца найти не удалось",
+            path=path,
+            scope=scope,
+            value3=owner or "?",
+        )
+    )
     return normalize_person(owner)
 
 
@@ -281,8 +334,11 @@ def normalize_person(value: str) -> str:
 
 def same_person(owner: str, commit: Commit) -> bool:
     o = normalize_person(owner)
-    return bool(o) and o in {commit.author_name.strip().lower(), commit.author_email.strip().lower(),
-                             commit.author_email.split("@")[0].strip().lower()}
+    return bool(o) and o in {
+        commit.author_name.strip().lower(),
+        commit.author_email.strip().lower(),
+        commit.author_email.split("@")[0].strip().lower(),
+    }
 
 
 def bypasses(message: str, tag: str) -> tuple[set[str], list[str]]:
@@ -293,7 +349,15 @@ def bypasses(message: str, tag: str) -> tuple[set[str], list[str]]:
         if why in BYPASS_REASONS:
             found.add(why)
         else:
-            bad.append(f"{tag}: неизвестный обход Gate-Bypass: {why} (допустимы: {', '.join(BYPASS_REASONS)})")
+            bad.append(
+                tr(
+                    "core.gates.bypasses.1",
+                    "{tag}: неизвестный обход Gate-Bypass: {why} (допустимы: {value3})",
+                    tag=tag,
+                    why=why,
+                    value3=", ".join(BYPASS_REASONS),
+                )
+            )
     return found, bad
 
 
@@ -307,14 +371,25 @@ def acceptance_problems(ch: StatusChange, tag: str) -> list[str]:
     if ch.new != "done" or not SPEC_DOC_RE.match(ch.path):
         return []
     from . import approve
+
     spec_id = spec_id_of(ch.path)
     src = sdd.RevisionSource(ch.commit.sha)
     skip, bad = bypasses(ch.commit.message, tag)
     # gater — автор гейт-коммита: принять свою выжившую мутацию нельзя
-    for why, problem in (("no-dod", lambda: approve.dod_problem(spec_id, src)),
-                         ("no-evidence", lambda: approve.evidence_problem(spec_id, src, gater=ch.commit))):
+    for why, problem in (
+        ("no-dod", lambda: approve.dod_problem(spec_id, src)),
+        ("no-evidence", lambda: approve.evidence_problem(spec_id, src, gater=ch.commit)),
+    ):
         if why in skip:
-            print(f"[warn] обход: {why}, коммит {ch.commit.sha[:8]}, автор {ch.commit.author_name}")
+            print(
+                tr(
+                    "core.gates.acceptance_problems.1",
+                    "[warn] обход: {why}, коммит {value2}, автор {author_name}",
+                    why=why,
+                    value2=ch.commit.sha[:8],
+                    author_name=ch.commit.author_name,
+                )
+            )
             continue
         text = problem()
         if text:
@@ -325,22 +400,51 @@ def acceptance_problems(ch: StatusChange, tag: str) -> list[str]:
 def check_change(ch: StatusChange, base: str | None = None) -> list[str]:
     """Нарушения одного гейт-коммита (пусто — корректный гейт)."""
     if ch.new not in GATE_STATUSES:
-        return []   # откат/in-review — разрешён любому
+        return []  # откат/in-review — разрешён любому
     bad: list[str] = []
     c, tag = ch.commit, f"{ch.commit.sha[:8]} {ch.path} {ch.old or '?'}→{ch.new}"
     extra = [f for f in c.files if f != ch.path and not NEUTRAL_RE.match(f) and not GATE_DOC_RE.match(f)]
     if not ch.only_status or extra:
-        bad.append(f"{tag}: гейт-коммит должен менять только строку status: (лишнее: "
-                   f"{', '.join(extra) if extra else 'содержимое документа'})")
+        bad.append(
+            tr(
+                "core.gates.check_change.1",
+                "{tag}: гейт-коммит должен менять только строку status: (лишнее: {value2})",
+                tag=tag,
+                value2=", ".join(extra) if extra else tr("core.gates.check_change.contents", "содержимое документа"),
+            )
+        )
     if AGENT_TRAILER_RE.search(c.message):
-        bad.append(f"{tag}: гейт-коммит несёт агентские трейлеры Lease:/Session: — статус ставит ревьюер")
-    owner = owner_of(c, ch.path, ref=base)     # владелец на входе в диапазон, а не в ревизии гейта
+        bad.append(
+            tr(
+                "core.gates.check_change.2",
+                "{tag}: гейт-коммит несёт агентские трейлеры Lease:/Session: — статус ставит ревьюер",
+                tag=tag,
+            )
+        )
+    owner = owner_of(c, ch.path, ref=base)  # владелец на входе в диапазон, а не в ревизии гейта
     if same_person(owner, c):
-        bad.append(f"{tag}: автор коммита ({c.author_name} <{c.author_email}>) совпадает с owner '{owner}'")
+        bad.append(
+            tr(
+                "core.gates.check_change.3",
+                "{tag}: автор коммита ({author_name} <{author_email}>) совпадает с owner '{owner}'",
+                tag=tag,
+                author_name=c.author_name,
+                author_email=c.author_email,
+                owner=owner,
+            )
+        )
     want = STATUS_LADDER.get(ch.new)
     if want and ch.old and ch.old != want:
-        bad.append(f"{tag}: лестница статусов нарушена — {ch.new} ставится только из {want} "
-                   f"(в коммите было {ch.old})")
+        bad.append(
+            tr(
+                "core.gates.check_change.4",
+                "{tag}: лестница статусов нарушена — {new} ставится только из {want} (в коммите было {old})",
+                tag=tag,
+                new=ch.new,
+                want=want,
+                old=ch.old,
+            )
+        )
     bad += order_problems(ch, tag, base)
     bad += acceptance_problems(ch, tag)
     return bad
@@ -357,6 +461,7 @@ def order_problems(ch: StatusChange, tag: str, base: str | None = None) -> list[
     if ch.new not in GATE_STATUSES or not SPEC_DOC_RE.match(ch.path):
         return []
     from . import approve
+
     spec_id = spec_id_of(ch.path)
     info = sdd.parse_spec_id(spec_id) or {}
     main = "spec.md" if info.get("type") == "quick" else "requirements.md"
@@ -367,7 +472,14 @@ def order_problems(ch: StatusChange, tag: str, base: str | None = None) -> list[
     try:
         gates, shown = approve.profile_gates(spec_id, read=lambda rel: blob(base or ch.commit.sha, rel))
     except (GitError, GitMissing) as exc:
-        return [f"{tag}: профиль класса в ревизии базы не прочитан ({exc}) — порядок гейтов не проверен"]
+        return [
+            tr(
+                "core.gates.order_problems.1",
+                "{tag}: профиль класса в ревизии базы не прочитан ({exc}) — порядок гейтов не проверен",
+                tag=tag,
+                exc=exc,
+            )
+        ]
     if gates is None:
         return [f"{tag}: {shown}"]
     spec_dir = ch.path.rsplit("/", 1)[0]
@@ -399,8 +511,13 @@ def last_toucher(path: str, base: str, head: str) -> tuple[str, str] | None:
     return None
 
 
-def violations(changes: list[StatusChange], final: dict[str, tuple[str, str]] | None = None,
-               base: str | None = None, cs: list[Commit] | None = None, head: str = "HEAD") -> list[str]:
+def violations(
+    changes: list[StatusChange],
+    final: dict[str, tuple[str, str]] | None = None,
+    base: str | None = None,
+    cs: list[Commit] | None = None,
+    head: str = "HEAD",
+) -> list[str]:
     bad: list[str] = []
     valid: dict[tuple[str, str], str] = {}
     for ch in changes:
@@ -413,24 +530,55 @@ def violations(changes: list[StatusChange], final: dict[str, tuple[str, str]] | 
             continue
         gate_sha = valid.get((path, new))
         if gate_sha is None:
-            bad.append(f"{path} {old or '?'}→{new}: документ изменён в диапазоне, итоговый статус {new}, "
-                       f"но корректного гейт-коммита нет (merge-коммит, squash, конфликт-резолюшн или правка после гейта) — "
-                       f"нужен отдельный status-only коммит ревьюера")
+            bad.append(
+                tr(
+                    "core.gates.violations.1",
+                    "{path} {value2}→{new}: документ изменён в диапазоне, итоговый статус {new}, но корректного "
+                    "гейт-коммита нет (merge-коммит, squash, конфликт-резолюшн или правка после гейта) — нужен отдельный "
+                    "status-only коммит ревьюера",
+                    path=path,
+                    value2=old or "?",
+                    new=new,
+                )
+            )
             continue
         # (в) правка после гейта: документ в head по существу не тот, что в гейт-коммите. Один вопрос закрывает
         # обычный коммит после гейта, merge с правкой, squash и evil-merge — «последний не-merge коммит» их не видит;
         # отметки DoD правкой не считаются (тот же ответчик, что у final_status_changes). head — ревизия check, не литерал.
         if substantive_change(gate_sha, head, path):
             last = last_toucher(path, gate_sha, head)
-            who = f"коммит {last[0][:8]} ({last[1]})" if last else "правка вне не-merge истории (merge/squash)"
-            bad.append(f"{path} {old or '?'}→{new}: документ правлен ПОСЛЕ гейт-коммита {gate_sha[:8]} — "
-                       f"{who}; одобрено не то, что осталось в ветке")
+            who = (
+                tr(
+                    "core.gates.violations.2",
+                    "коммит {value1} ({value2})",
+                    value1=last[0][:8],
+                    value2=last[1],
+                )
+                if last
+                else tr(
+                    "core.gates.violations.3",
+                    "правка вне не-merge истории (merge/squash)",
+                )
+            )
+            bad.append(
+                tr(
+                    "core.gates.violations.4",
+                    "{path} {value2}→{new}: документ правлен ПОСЛЕ гейт-коммита {value4} — {who}; одобрено не то, что "
+                    "осталось в ветке",
+                    path=path,
+                    value2=old or "?",
+                    new=new,
+                    value4=gate_sha[:8],
+                    who=who,
+                )
+            )
     bad += gate4_reset_problems(changes, cs, base, head)
     return bad
 
 
-def gate4_reset_problems(changes: list[StatusChange], cs: list[Commit] | None, base: str | None = None,
-                         head: str = "HEAD") -> list[str]:
+def gate4_reset_problems(
+    changes: list[StatusChange], cs: list[Commit] | None, base: str | None = None, head: str = "HEAD"
+) -> list[str]:
     """Код после gate4 делает гейт недействительным (модель GitHub: одобрение
     сбрасывается новыми коммитами). Для каждого документа — последняя смена статуса в диапазоне; если она на `done`
     (гейт-коммит `G`, корректен он или нет — некорректный называют свои правила), нарушение даёт код, которого `G` не видел:
@@ -440,10 +588,11 @@ def gate4_reset_problems(changes: list[StatusChange], cs: list[Commit] | None, b
     том же диапазоне, код не освобождает. Откат после gate4 без повторного гейта — последняя смена не `done`, одобрения
     в итоге нет; docs-only коммит и чистый merge гейт не сбрасывают; gate4 заново после кода — новый последний."""
     from .hooks import config_at, exempt_prefixes, is_docs_or_config
+
     if cs is None:
         return []
     last: dict[str, StatusChange] = {}
-    for ch in changes:                      # по порядку коммитов диапазона: побеждает последняя смена статуса
+    for ch in changes:  # по порядку коммитов диапазона: побеждает последняя смена статуса
         last[ch.path] = ch
     gates = {path: ch for path, ch in last.items() if ch.new == "done"}
     if not gates:
@@ -457,15 +606,40 @@ def gate4_reset_problems(changes: list[StatusChange], cs: list[Commit] | None, b
     for path, ch in gates.items():
         gate = ch.commit.sha
         unseen = set(git("rev-list", f"{gate}..{head}").split())
-        found = next(((f"кодовый коммит {c.sha[:8]}", code) for c in cs
-                      if c.sha in unseen and (code := code_of(c.files))), None)
-        found = found or next(((f"merge-коммит {sha[:8]} со своими файлами", code)
-                               for sha, files in merges_with_own_files(gate, head, base) if (code := code_of(files))), None)
+        found = next(
+            (
+                (tr("core.gates.gate4_reset_problems.1", "кодовый коммит {value1}", value1=c.sha[:8]), code)
+                for c in cs
+                if c.sha in unseen and (code := code_of(c.files))
+            ),
+            None,
+        )
+        found = found or next(
+            (
+                (
+                    tr("core.gates.gate4_reset_problems.2", "merge-коммит {value1} со своими файлами", value1=sha[:8]),
+                    code,
+                )
+                for sha, files in merges_with_own_files(gate, head, base)
+                if (code := code_of(files))
+            ),
+            None,
+        )
         if found:
             what, code = found
-            bad.append(f"{gate[:8]} {path} {ch.old or '?'}→done: гейт недействителен — после него {what} "
-                       f"({', '.join(code[:3])}{' …' if len(code) > 3 else ''}); owner возвращает "
-                       f"`status: in-review`, ревьюер ставит `approved` и `done` заново коммитами после кода")
+            bad.append(
+                tr(
+                    "core.gates.gate4_reset_problems.3",
+                    "{value1} {path} {value3}→done: гейт недействителен — после него {what} ({value5}{value6}); owner "
+                    "возвращает `status: in-review`, ревьюер ставит `approved` и `done` заново коммитами после кода",
+                    value1=gate[:8],
+                    path=path,
+                    value3=ch.old or "?",
+                    what=what,
+                    value5=", ".join(code[:3]),
+                    value6=" …" if len(code) > 3 else "",
+                )
+            )
     return bad
 
 
@@ -474,6 +648,7 @@ def merges_with_own_files(gate: str, head: str, base: str | None) -> list[tuple[
     (у двух родителей `git show --remerge-diff`, у octopus `git diff-tree -r --cc`). Чистый
     merge — в том числе когда стороны правили разные куски одного файла (`git log --cc` назвал бы такой файл) — своих файлов не имеет и не возвращается."""
     from .hooks import merge_own_files
+
     shas = git("rev-list", "--merges", f"{gate}..{head}", *(["--not", base] if base else [])).split()
     return [(sha, files) for sha in shas if (files := merge_own_files(sha))]
 
@@ -483,8 +658,16 @@ def check(base: str, head: str) -> int:
     # строкой, а не молчанием
     base, requested = range_base(base, head)
     if requested:
-        print(f"[info] gates check: база '{requested[:12]}' больше не предок '{head}' (default-ветка ушла "
-              f"вперёд; force-push'а не видно) — диапазон считается от общего предка {base[:12]}")
+        print(
+            tr(
+                "core.gates.check.1",
+                "[info] gates check: база '{value1}' больше не предок '{head}' (default-ветка ушла вперёд; force-push'а "
+                "не видно) — диапазон считается от общего предка {value3}",
+                value1=requested[:12],
+                head=head,
+                value3=base[:12],
+            )
+        )
     cs = commits(base, head)
     changes = parse_status_changes(base, head)
     final = final_status_changes(base, head)
@@ -494,9 +677,28 @@ def check(base: str, head: str) -> int:
     gates = [c for c in changes if c.new in GATE_STATUSES]
     n = len(git("rev-list", f"{base}..{head}").split())
     if n == 0:
-        print(f"[warn] gates check: диапазон {base[:12]}..{head} пуст — проверять нечего (shallow-клон? неверная база?)")
-    print(f"gates check {base[:12]}..{head}: коммитов {n}, смен статуса {len(changes)}, изменённых документов {len(final)}, "
-          f"гейтов {len(gates)}, нарушений {len(bad)}")
+        print(
+            tr(
+                "core.gates.check.2",
+                "[warn] gates check: диапазон {value1}..{head} пуст — проверять нечего (shallow-клон? неверная база?)",
+                value1=base[:12],
+                head=head,
+            )
+        )
+    print(
+        tr(
+            "core.gates.check.3",
+            "gates check {value1}..{head}: коммитов {n}, смен статуса {len}, изменённых документов {len_2}, гейтов "
+            "{len_2_2}, нарушений {len_2_2_2}",
+            value1=base[:12],
+            head=head,
+            n=n,
+            len=len(changes),
+            len_2=len(final),
+            len_2_2=len(gates),
+            len_2_2_2=len(bad),
+        )
+    )
     return 1 if bad else 0
 
 
@@ -505,8 +707,16 @@ def emit(base: str, head: str) -> int:
     # молча изменила бы набор опубликованных событий
     base, requested = range_base(base, head)
     if requested:
-        print(f"[info] gates emit: база '{requested[:12]}' больше не предок '{head}' — события считаются "
-              f"от общего предка {base[:12]}")
+        print(
+            tr(
+                "core.gates.emit.1",
+                "[info] gates emit: база '{value1}' больше не предок '{head}' — события считаются от общего предка "
+                "{value3}",
+                value1=requested[:12],
+                head=head,
+                value3=base[:12],
+            )
+        )
     changes = parse_status_changes(base, head)
     last: dict[str, StatusChange] = {}
     for ch in changes:
@@ -519,30 +729,51 @@ def emit(base: str, head: str) -> int:
             # `spec_id_of` тотален на этом множестве, сюда не попадает ничего. Нужна она на случай, когда
             # популяцию и разбор разведут снова: иначе событие `gate4` из одного диапазона с гейтом `AGENTS.md`
             # пропало бы вместе с ним.
-            print(f"[warn] gates emit: смена статуса пропущена ({exc}) — остальные цели публикуются")
+            print(
+                tr(
+                    "core.gates.emit.2",
+                    "[warn] gates emit: смена статуса пропущена ({exc}) — остальные цели публикуются",
+                    exc=exc,
+                )
+            )
     if not last:
-        print("gates emit: смен статуса нет")
+        print(tr("core.gates.emit.3", "gates emit: смен статуса нет"))
         return 0
     if not sdd.coord_dsn():
-        print("gates emit: SDD_COORD_DSN не задан — события не опубликованы")
+        print(tr("core.gates.emit.4", "gates emit: SDD_COORD_DSN не задан — события не опубликованы"))
         return 0
     sdd.announce_contour("gates emit", stream=sys.stdout)
     holder = f"ci/{os.environ.get('CI_PIPELINE_ID') or 'local'}"
     try:
         from ..coord.service import CoordService
+
         svc = CoordService.from_env(holder=holder)
         for sid, ch in last.items():
             # ключ — гейт-коммит: retry джоба spec-status не даёт дубля события и не
             # повторяет снятие; `done` от доверенного источника снимает запись completed цели в бэкенде
-            out = svc.emit("spec_status", f"spec:{sid}", {"status": ch.new, "by": ch.commit.author_name, "source": "ci",
-                                                           "commit": ch.commit.sha[:12], "doc": ch.path},
-                           idempotency_key=f"spec_status:{ch.commit.sha[:12]}:{sid}")
+            out = svc.emit(
+                "spec_status",
+                f"spec:{sid}",
+                {
+                    "status": ch.new,
+                    "by": ch.commit.author_name,
+                    "source": "ci",
+                    "commit": ch.commit.sha[:12],
+                    "doc": ch.path,
+                },
+                idempotency_key=f"spec_status:{ch.commit.sha[:12]}:{sid}",
+            )
             cleared = out.get("completed_cleared") if isinstance(out, dict) else None
-            print(f"spec_status spec:{sid} → {ch.new} (by {ch.commit.author_name}, {ch.commit.sha[:8]}; "
-                  f"cursor {out.get('cursor') if isinstance(out, dict) else '?'}"
-                  + (f", completed_cleared={str(cleared).lower()}" if cleared is not None else "") + ")")
+            print(
+                f"spec_status spec:{sid} → {ch.new} (by {ch.commit.author_name}, {ch.commit.sha[:8]}; "
+                f"cursor {out.get('cursor') if isinstance(out, dict) else '?'}"
+                + (f", completed_cleared={str(cleared).lower()}" if cleared is not None else "")
+                + ")"
+            )
     except Exception as exc:
-        print(f"[warn] события spec_status не опубликованы ({sdd.redact_dsn(exc)})")
+        print(
+            tr("core.gates.emit.5", "[warn] события spec_status не опубликованы ({value1})", value1=sdd.redact_dsn(exc))
+        )
     return 0
 
 
@@ -556,7 +787,7 @@ def _range_mode(head: str, root: Path) -> str:
     text.encode("utf-8")
     cfg = sdd.parse_config_text(text)
     if not isinstance(cfg.get("gates", {}), dict):
-        raise ValueError("ожидалась таблица [gates]")
+        raise ValueError(tr("core.gates._range_mode.1", "ожидалась таблица [gates]"))
     return sdd.gates_mode(cfg)
 
 
@@ -569,24 +800,41 @@ def run(args) -> int:
         if has_base and mode != "approvals":
             root = git_top()
             if root is None:
-                print("[ERROR] gates: не удалось определить корень Git рабочей копии")
+                print(tr("core.gates.run.1", "[ERROR] gates: не удалось определить корень Git рабочей копии"))
                 return 1
             if mode is None:
                 mode = _range_mode(args.head, root)
             # Git отдаёт пути от корня репозитория, а гейты разбирают их от корня проекта.
             # При несовпадении можно пропустить свои изменения и опубликовать чужие.
             if mode == "mr" and sdd.REPO.resolve() != root:
-                print("[ERROR] gates: для режима mr проект должен находиться в корне Git")
+                print(tr("core.gates.run.2", "[ERROR] gates: для режима mr проект должен находиться в корне Git"))
                 return 1
     except (GitMissing, GitError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
-        print(f"[ERROR] gates: не удалось определить режим по sdd.toml ({type(exc).__name__})")
+        print(
+            tr(
+                "core.gates.run.3",
+                "[ERROR] gates: не удалось определить режим по sdd.toml ({value1})",
+                value1=type(exc).__name__,
+            )
+        )
         return 1
     if mode != "mr":
-        print(f"gates {args.which}: [gates] mode = approvals — гейты фиксирует sdd approve (SDD/approvals/), "
-              f"события spec_status публикует он же; проверка по git пропущена")
+        print(
+            f"gates {args.which}: [gates] mode = approvals — "
+            + tr(
+                "core.gates.run.4",
+                "гейты фиксирует sdd approve (SDD/approvals/), события spec_status публикует он же; проверка по "
+                "git пропущена",
+            )
+        )
         return 0
     if not has_base:
-        print("gates: нужна база диапазона (--base <ref> | CI_MERGE_REQUEST_DIFF_BASE_SHA | CI_COMMIT_BEFORE_SHA)")
+        print(
+            tr(
+                "core.gates.run.5",
+                "gates: нужна база диапазона (--base <ref> | CI_MERGE_REQUEST_DIFF_BASE_SHA | CI_COMMIT_BEFORE_SHA)",
+            )
+        )
         return 0 if args.which == "emit" else 1
     try:
         return check(base, args.head) if args.which == "check" else emit(base, args.head)
@@ -596,8 +844,21 @@ def run(args) -> int:
 
 
 def register(sub) -> None:
-    p = sub.add_parser("gates", help="гейты в режиме mr по истории git: check (MR) | emit (main → spec_status)")
+    p = sub.add_parser(
+        "gates",
+        help=tr("core.gates.register.1", "гейты в режиме mr по истории git: check (MR) | emit (main → spec_status)"),
+    )
     p.add_argument("which", choices=["check", "emit"])
-    p.add_argument("--base", help="база диапазона; по умолчанию CI_MERGE_REQUEST_DIFF_BASE_SHA / CI_COMMIT_BEFORE_SHA")
-    p.add_argument("--head", default="HEAD", help="в merged-results-пайплайнах — CI_MERGE_REQUEST_SOURCE_BRANCH_SHA")
+    p.add_argument(
+        "--base",
+        help=tr(
+            "core.gates.register.2",
+            "база диапазона; по умолчанию CI_MERGE_REQUEST_DIFF_BASE_SHA / CI_COMMIT_BEFORE_SHA",
+        ),
+    )
+    p.add_argument(
+        "--head",
+        default="HEAD",
+        help=tr("core.gates.register.3", "в merged-results-пайплайнах — CI_MERGE_REQUEST_SOURCE_BRANCH_SHA"),
+    )
     p.set_defaults(func=run)

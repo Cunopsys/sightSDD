@@ -1,307 +1,271 @@
 # sightSDD — SDD Control Plane
 
-Шаблон проекта для разработки с AI-агентами, где параллельные агенты **не мешают друг другу**:
-spec-driven процесс, граф знаний и координация задач — под одним CLI `sdd`. Три слоя:
+**English** · [Русский](README.ru.md)
 
-- **[SDD/](SDD/)** — процесс: спецификации как дом требований, гейты, машинная валидация,
-  классы задач через профили (`profiles/`) — разработка, DevOps, архитектура, анализ, operations.
-- **Граф знаний** (FalkorDB) — запросы `impact`, `why`, `history`, `trace`, `orphans`, `lessons` — инструменты MCP-сервера
-  `sdd-graph`; сборка — `sdd graph` (`ingest`, `enable`, `disable`, `status`, `gc`, `snapshot`). Производный, пересобирается из файлов. Схема — [docs/graph-schema.md](docs/graph-schema.md).
-- **Координация** (PostgreSQL, `sdd coord`) — контракт `ready · claim · renew · release · changes`
-  с CAS + lease: единственная точка атомарности. Контракт — [docs/coordination-contract.md](docs/coordination-contract.md).
+sightSDD helps people and AI agents agree on what to build, divide the work and check the result before merging. It brings spec-driven development (SDD), a dependency graph and task coordination together in one command-line tool, `sdd`.
 
-Роли слоёв: **файлы — истина о намерении, coordination store — истина об исполнении,
-граф — индекс.**
+**Example from an online store.** A shopper wants to save products to a list of favorites. Write down what should happen when the shopper signs in again and when they click the button a second time. One agent can build the button on the product page while another implements storage. Agree on the data format first. If both agents need to change the same module, list it as a shared resource on their tasks. To check the result, save an item, sign out, sign back in, confirm the item is still there and remove it.
 
-## Ключевые свойства
+**Where to start.** In a fresh copy of the platform, follow the [quick start](#quick-start), then [create your own project](#how-to-use-it) and continue in its directory. If someone has already created your project, start with its `README.md`.
 
-| Свойство | Как обеспечено |
+[SDD workflow guide](sddcp/i18n/templates/en/SDD/README.md) · [AGENTS.md](AGENTS.md) · [SDD/PROMPT.md](SDD/PROMPT.md) · [Long paths on Windows](docs/windows-long-paths.en.md)
+
+## How the platform works
+
+- **[SDD/](SDD/)** holds requirements, plans and acceptance criteria. Profiles in `SDD/profiles/` define the rules for development, DevOps, architecture, analysis and operations.
+- **Knowledge graph** (FalkorDB) — the `sdd-graph` MCP server provides `impact`, `why`, `history`, `trace`, `orphans` and `lessons`. Use `sdd graph` to build and manage the graph with `ingest`, `enable`, `disable`, `status`, `gc` and `snapshot`. See the [graph schema](docs/graph-schema.en.md).
+- **Coordination** (PostgreSQL, `sdd coord`) lets an agent select available work, claim a task for a limited time, renew the lease and release it. The [coordination contract](docs/coordination-contract.en.md) describes `ready · claim · renew · release · changes`.
+
+Files define the work. The coordination database tracks who is doing it. The graph is a searchable index you can rebuild from the files.
+
+## Key features
+
+| Feature | How it works |
 |---|---|
-| Спеки не конфликтуют по имени между клонами | идентичность `specs/<type>-<slug>/` + `uid` (uuidv7); `seq` — алиас от сервиса |
-| Один механизм impact/claim для кода, окружений, систем, документов | `resources: [kind:name]` и реестр ресурсов `specs/resources.md` (свой гейт `registry`) |
-| Параллельные агенты берут непересекающиеся задачи | `ready()` считает footprint ресурсов (режим `dependents`/`direct`/`none`) и объясняет исключения (`excluded[]`); `claim` — атомарный CAS с lease |
-| Крэш агента не блокирует задачу навсегда | lease с TTL; истёк — задача снова в `ready()`, событие `expired` |
-| Некодовые задачи в том же процессе | профили классов `SDD/profiles/<class>.md`: ресурсы, риск-политика, гейты, DoD |
-| Всё под одной командой | `sdd init · validate · new · approve · graph · coord · mcp · hook · test` (пакет `sddcp/`) |
+| Specifications have stable identities across clones | `specs/<type>-<slug>/` and `uid` (UUIDv7) identify the spec. The service assigns `seq` as a short alias. |
+| One way to assess impact and claim work on code, environments, systems or documents | `resources: [kind:name]` refers to entries in `specs/resources.md`. The registry has its own `registry` gate. |
+| Agents can work on independent tasks | `ready()` calculates resource overlap using `dependents`, `direct` or `none` and explains exclusions in `excluded[]`. `claim` uses atomic compare-and-swap to grant a lease. |
+| Tasks recover after an agent stops | A lease expires after its time to live (TTL). A task can then reappear in `ready()`. See the multi-agent test below for when `expired` is recorded. |
+| The same process covers work beyond software development | Each `SDD/profiles/<class>.md` defines resources, risk policy, gates and the definition of done (DoD). |
+| One CLI | `sdd init · validate · new · approve · graph · coord · mcp · hook · test` in the `sddcp/` package |
 
-## Быстрый старт
+## Quick start
+
+Open the root of the unpacked platform in Bash (Git Bash on Windows). You need Python and pip in a dedicated virtual environment, Git, Docker with Compose and the ports in step 2. See `requires-python` in `pyproject.toml` for the Python requirement. Check that connection settings from other projects are unset.
+
+**Choose one installation method.** If working from source, follow the block below. If you have a wheel, install it in a clean environment with `python -m pip install "<path-to-file.whl>[all]"` and skip the `pip install -e` line. With a wheel you can [go straight to init](#how-to-use-it) to create a project. To check the platform itself, you also need the files from the unpacked archive.
+
+For English messages in this shell, run `export SDD_LANG=en`. This setting leaves the language of new documents unchanged.
 
 ```bash
-# 0. Команды — для bash (на Windows — Git Bash). Скопируйте папку, инициализируйте git
+# 0. Use Bash (Git Bash on Windows) in a fresh copy of the platform.
 git init -b main && git config core.hooksPath githooks
-git config merge.ours.driver true   # INDEX.md при merge веток: своя версия + sdd validate --fix
+git config merge.ours.driver true   # Keep our INDEX.md on merge and regenerate it with sdd validate --fix
 
-# 1. CLI (порог Python — requires-python в pyproject.toml): ядро (validate/new/approve/hook) — только stdlib; граф и координация — extras
-pip install -e ".[all]"            # или pipx / uv tool install; без установки: python -m sddcp …
-git --version                      # требуется git ≥ 2.41, чтобы гонять поставляемые тесты (`--attr-source`); CLI и хукам продукта хватает git ≥ 2.36 (`git show --remerge-diff`)
+# 1. See requires-python in pyproject.toml. Core commands use the standard library. The graph and coordination use extras.
+pip install -e ".[all]"            # Other options include pipx or uv tool install. From source you can use python -m sddcp …
+git --version                      # The supplied tests need git ≥ 2.41 (--attr-source). The product CLI and hooks need git ≥ 2.36 (git show --remerge-diff).
 sdd version
 
-# 2. Инфраструктура: стенд — контейнеры FalkorDB (граф) и PostgreSQL 18 (координация) из docker-compose.yml; настройки — sdd.toml
-# Порты: стенд платформы занимает на 127.0.0.1 порты 6379 (docker-compose.yml:18), 3000 (:19) и 5432 (:34).
-# Если занят хотя бы один, сначала (а) или (б) из «Порт стенда занят» под этим блоком. Не сделано ни (а), ни (б) —
-# команда, запущенная отдельно от цепочки, уходит в то, что слушает порт, то есть в чужую базу (например, в ваш
-# PostgreSQL), и если имя и пароль там подходят, `sdd coord init` молча применяет схему: ответ несёт
-# "schema": "applied". Поэтому шаг 2 — одна цепочка через &&: упавший подъём сервисов её останавливает.
-printf '\n%s\n' 'COORD_PASSWORD=sdd' >> .env   # пароль стенда (перевод строки впереди — если .env уже есть); compose читает .env сам, sdd.toml ссылается на ${COORD_PASSWORD}
-# окружение из .env → сервисы (--wait ждёт healthcheck, а он есть только у coord-db; у falkordb его нет, и граф
-# к концу --wait «запущен», а не «готов») → схема базы координации (применяет её только эта команда; обязательно
-# и после обновления пакета) → набор `sdd test conformance`: контракт координации в своей схеме Postgres (общий
-# стенд не трогает)
+# 2. docker-compose.yml runs FalkorDB and PostgreSQL 18 locally. Settings live in sdd.toml.
+# The platform binds 127.0.0.1 ports 6379 (docker-compose.yml:18), 3000 (:19) and 5432 (:34).
+# If any port is busy, follow (a) or (b) under “Port already in use” below before continuing.
+# Running sdd coord init on its own can apply the schema to a different database listening on the port
+# if the credentials match. It reports "schema": "applied" in either case. Keep the && chain intact.
+printf '\n%s\n' 'COORD_PASSWORD=sdd' >> .env   # Local test password. Compose reads .env and sdd.toml references COORD_PASSWORD.
+# Load .env and start the services. Only coord-db has a health check, so FalkorDB may still be starting
+# after --wait. Only sdd coord init applies the database schema. Run it again after package upgrades.
+# The conformance suite uses its own PostgreSQL schema.
 set -a; . ./.env; set +a && docker compose up -d --wait && sdd coord init && sdd test conformance
 
-# 3. Граф из SDD и проверки процесса; граф пишет только копия, где запись включена
-sdd graph ingest --dry-run         # парсинг и битые ссылки без БД
-sdd graph enable                   # метка записи графа для этого каталога (.sdd/graph-enabled); снять — sdd graph disable
+# 3. Build the graph from SDD files and validate the workflow. Enable writes only in the intended checkout.
+sdd graph ingest --dry-run         # Parse files and check links without a database
+sdd graph enable                   # Set .sdd/graph-enabled for this directory. Undo with sdd graph disable.
 sdd graph ingest
 sdd validate
 ```
 
-**Порт стенда занят.** Подъём сервисов падает, и цепочка шага 2 дальше не идёт. Текст ошибки зависит от того,
-кто держит порт: другой контейнер — `Bind for 127.0.0.1:5432 failed: port is already allocated`; процесс хоста —
-под Docker Desktop на Windows `ports are not available: … bind: Only one usage of each socket address …` (у других
-установок Docker текст свой). Действий два:
+**Port already in use.** If the services fail to start, the chain in step 2 stops. Another container may cause `Bind for 127.0.0.1:5432 failed: port is already allocated`. A host process on Docker Desktop for Windows may cause `ports are not available: … bind: Only one usage of each socket address …`. The exact wording depends on your Docker installation.
 
-- **(а) остановить то, что держит порт.** Держателем бывает не только стенд платформы, но и чужой процесс.
-- **(б) сдвинуть порты стенда платформы**: новый номер порта хоста — строкой в `.env` (внутри контейнеров порты
-  прежние). У портов графа (6379) и координации (5432) есть ещё по две настройки: тот же номер для CLI в
-  `sdd.toml` и переменная для `sdd test conformance`; у порта 3000 (веб-интерфейс графа) их нет.
-  `sdd test conformance` конфиг `sdd.toml` не читает намеренно: если `sdd.toml` смотрит на общий сервер, проверки
-  всё равно идут в локальный стенд, а не туда; но `SDD_COORD_DSN` в окружении старше `SDD_CONFORMANCE_DSN`, и
-  набор пойдёт в базу из `SDD_COORD_DSN`. Переменные кладутся в тот же `.env`; ни CLI, ни `sdd test conformance` сами его не читают —
-  его загружает начало цепочки шага 2, а в новой оболочке сначала `set -a; . ./.env; set +a`, иначе после (б)
-  набор снова пойдёт на 5432 и 6379. `FALKOR_PORT` читает и CLI — раньше `sdd.toml`, поэтому, переводя
-  `sdd.toml` на общий сервер, уберите эту строку из `.env`.
+- **(a) Stop what holds the port.** Identify the owner first. This may be another platform environment or an unrelated service.
+- **(b) Change the platform’s host ports.** Add each new host port to `.env`. Container ports stay the same. For the graph and coordination ports, also set the CLI port in `sdd.toml` and the variable used by `sdd test conformance`. The graph UI needs only the host port.
 
-| порт хоста | адрес (строка в `docker-compose.yml`) | строка в `.env` | настройка CLI (`sdd.toml`) | настройка `sdd test conformance` |
+The conformance suite deliberately ignores `sdd.toml` so a shared server configured there does not become the test target. **`SDD_COORD_DSN` takes precedence over `SDD_CONFORMANCE_DSN`** and can direct the suite to another database. Put the variables in `.env`. Neither the CLI nor `sdd test conformance` loads that file automatically. The chain in step 2 loads it. In a new shell, first run `set -a; . ./.env; set +a` or the suite will return to ports 5432 and 6379 after (b). The CLI also reads `FALKOR_PORT` before `sdd.toml`. Remove that line from `.env` when switching the configuration to a shared server.
+
+| Host port | Location in `docker-compose.yml` | Variable in `.env` | CLI setting in `sdd.toml` | Setting for `sdd test conformance` |
 |---|---|---|---|---|
-| `6379` | `docker-compose.yml:18` | `GRAPH_PORT` | тот же номер в `[graph] port` | `FALKOR_PORT` с тем же номером |
-| `3000` | `docker-compose.yml:19` | `GRAPH_UI_PORT` | нет | нет |
-| `5432` | `docker-compose.yml:34` | `COORD_PORT` | тот же номер в `[coord] dsn` | `SDD_CONFORMANCE_DSN` — строка подключения с тем же номером: `postgresql://sdd:sdd@127.0.0.1:<порт>/sdd_coord` |
+| `6379` | `docker-compose.yml:18` | `GRAPH_PORT` | Same port in `[graph] port` | Set `FALKOR_PORT` to that port |
+| `3000` | `docker-compose.yml:19` | `GRAPH_UI_PORT` | None | None |
+| `5432` | `docker-compose.yml:34` | `COORD_PORT` | Same port in `[coord] dsn` | Use that port in `SDD_CONFORMANCE_DSN`, e.g. `postgresql://sdd:sdd@127.0.0.1:<port>/sdd_coord` |
 
-Действие выбирает тот, кто держит порт:
+Choose the action based on what holds the port.
 
-| случай | действие |
+| Situation | Action |
 |---|---|
-| своя служба: ваш PostgreSQL, Redis или другой процесс на одном из трёх портов | (б) со всеми настройками из таблицы выше — останавливать свою службу ради стенда не нужно |
-| второй чекаут самой платформы (ещё одна копия этого репозитория с поднятым стендом) | только (а): `docker compose down` в его каталоге; без `-v` данные того стенда остаются в его томах. (б) не поможет — имена контейнеров заданы ключом `container_name` в `docker-compose.yml` и от портов не зависят, а остановленный контейнер держит имя так же, как запущенный |
-| стенд проекта на умолчаниях шаблона (15432, 16379, 13000) занимает другой набор портов. Действие нужно лишь при совпадении после перенастройки | (а) или (б) |
+| Your own PostgreSQL, Redis or another process on one of the three ports | Use (b) with all the settings above to keep that service running. |
+| A second checkout of the platform with its services already running | Only (a) works. Run `docker compose down` in that checkout. Its volumes retain the data unless you add `-v`. Changing ports will not help because `container_name` fixes the container names in `docker-compose.yml`. Even a stopped container keeps its name. |
+| A project using the template defaults (15432, 16379, 13000) | These ports are different. If you have changed them and there is a conflict, use (a) or (b). |
 
-Пока для платформы действуют умолчания шаблона и другая база тоже настроена на порт 5432, по выводу не различить, чей стенд ответил — `sdd coord init` печатает
-`[contour] координация: 127.0.0.1:5432` одинаково и для стенда платформы, и для чужого. После (б) в этой строке
-стоит сдвинутый номер.
+While the platform uses the template defaults, `sdd coord init` prints `[contour] coordination: 127.0.0.1:5432` for any database answering there. The line alone cannot tell you which database it reached. After (b) it shows the new port.
 
-Сделав (а) или (б), запустите шаг 2 заново (строка пароля в `.env` допишется ещё раз — это безвредно).
+After (a) or (b), repeat step 2. Appending the same test password line to `.env` a second time is harmless.
 
-MCP-серверы `sdd-graph` и `sdd-coord` регистрируются в [.mcp.json](.mcp.json) с командой `python -m sddcp mcp …` по умолчанию или `sdd mcp …` при `init --no-vendor`.
-Если при создании проекта с копией пакета в PATH нет `python`, `init` записывает полный путь
-к своему интерпретатору и сообщает об этом.
-Проверьте, что в окружении, из которого IDE запускает MCP, выбранный интерпретатор видит зависимости
-проекта или доступна команда `sdd` для варианта без копии пакета. В терминале и IDE пути могут различаться.
+The MCP servers `sdd-graph` and `sdd-coord` are registered in [.mcp.json](.mcp.json) with `python -m sddcp mcp …` by default or `sdd mcp …` when you use `init --no-vendor`.
+When creating a project with a local package copy and no `python` on PATH, `init` records its interpreter’s full path and tells you. In the environment your IDE uses for MCP, check that the interpreter can import the project dependencies or that `sdd` is available for a project without a package copy. IDE and terminal paths can differ.
 
-Claude Code, запущенный из этого каталога, получает оба набора инструментов. Конфигурация — [sdd.toml](sdd.toml);
-секреты — только из окружения. `holder` лизы — не процесс, а чекаут и имя агента:
-`local/<хост>/<пользователь>/<имя агента>/<сессия>`, где сессия — файл `.sdd/session` этого каталога, общий для
-MCP-сервера, CLI и хуков и для их перезапусков. Поэтому две копии Claude Code из одного каталога под одним именем —
-ОДИН holder; разные holder дают свой worktree (своя `.sdd/session`) или своё имя агента (`.sdd/agent` дерева,
-иначе `SDD_AGENT`), и так несколько сессий на одной машине координируются через одну БД.
+Claude Code launched in this directory gets both tool sets. Configuration lives in [sdd.toml](sdd.toml). Supply secrets only through the environment. The lease `holder` has the form `local/<host>/<user>/<agent name>/<session>`. The session is stored in `.sdd/session` in this checkout. MCP, CLI and hooks share it across restarts. Two Claude Code processes in the same directory with the same name have one holder. Separate worktrees have distinct sessions. An agent name in `.sdd/agent` takes precedence over `SDD_AGENT`. Several sessions on one machine can use the same coordination database.
 
-## Как с этим работать
+## How to use it
 
-Два вида репозиториев:
+There are two kinds of repository.
 
-| | Репозиторий платформы (этот) | Проект, созданный `sdd init` |
+| | Platform repository (this one) | Project created by `sdd init` |
 |---|---|---|
-| Что внутри | `sddcp/` — код CLI; `SDD/` — процесс **самой платформы** (dogfooding): её конституция, архитектура и реестр ресурсов, каталоги спек и ADR; `sddcp/template/` — шаблон проекта | `SDD/` — процесс вашего проекта; `sddcp/` — вендоренный инструмент (или установленный `sdd`) |
-| `spec:` в коммитах | обязателен для изменений `sddcp/` | обязателен для кода проекта; `sddcp/` исключён (`[hooks].exempt_prefixes`) |
-| Шаблон | `sdd template sync` после правок `SDD/specs/templates`, `profiles/`, `AGENTS.TEMPLATE.md`, конфигов; CI проверяет `sdd template check` | не применяется |
+| Contents | `sddcp/` contains the CLI. `SDD/` holds the platform constitution, architecture, resource registry, spec directories and ADRs. `sddcp/template/` is the project template. | `SDD/` defines your project workflow. You can use a local copy of `sddcp/` or an installed `sdd`. |
+| `spec:` in commits | Required for changes to `sddcp/` | Required for project code. `sddcp/` is exempt via `[hooks].exempt_prefixes`. |
+| Template | Run `sdd template sync` after editing `SDD/specs/templates`, `profiles/`, `AGENTS.TEMPLATE.md` or configuration files. CI checks the result with `sdd template check`. | Not applicable |
 
-Выберите один вариант `sdd init` и продолжайте по `README.md` созданного проекта, а две команды `sdd template` оставьте для обслуживания платформы.
+### Create a project
+
+Choose **one** `sdd init` command and continue with `README.md` in the new project. Both `sdd template` commands are for platform maintenance only.
+Replace the whole placeholder, including the angle brackets, with the name from `git config user.name` or the part of your email address before `@`. Quote names containing spaces. Replace `my-project` with a name made up of lowercase letters, digits and hyphens. The default option copies `sddcp/` into the project. The `--no-vendor` option requires an installed CLI on each machine.
 
 ```bash
-sdd init my-project --owner <имя, которым вы коммитите>   # ./my-project: SDD-скелет, sdd.toml, compose, .mcp.json, хуки, docs; пакет sddcp вендорен
-sdd init my-project --owner <имя> --no-vendor             # полагаться на установленный sdd (pip/pipx/uv)
-sdd template sync                # (платформа) пересобрать шаблон из файлов процесса
-sdd template check               # (платформа, CI) шаблон актуален?
+sdd init my-project --owner <name you commit under>   # Project with a local copy of the package
+sdd init my-project --owner <name> --no-vendor        # Project with an external CLI
+sdd template sync                # Platform only. Rebuild the template from the workflow files.
+sdd template check               # Platform and CI. Check whether the template is current.
 ```
 
-Если используете `--no-vendor` и шаблон GitLab CI, задайте в переменной проекта `SDD_INSTALL`
-команду установки CLI из доступного раннеру источника с закреплённой версией. По умолчанию
-шаблон устанавливает пакет из текущего каталога. Собственный `pyproject.toml` приложения
-сам по себе не устанавливает `sdd`.
+**After one init command**, run `cd my-project` with your directory name and open its `README.md`. Follow the project instructions to set up Git, hooks, local services and the first commit. Set the agent name in `.sdd/agent` in each worktree before creating your first spec. Before making a claim without explicit resources, push the approved spec to the shared repository’s default branch.
 
-Ежедневно в проекте: агент читает `AGENTS.md` → `sdd sync` (fetch и ff-only к кончику default-ветки сервера + события с курсора) → `sdd coord ready` → `claim` → работа в своей ветке/worktree →
-коммит с `spec:` → `release`; человек — гейты (`sdd approve …` или MR). Когда меняется процесс (шаблон
-спеки, профиль класса, правило в `AGENTS.md`) — это правка в репозитории платформы + `sdd template sync`;
-существующие проекты забирают её обновлением вендоренного `sddcp/` (или версии пакета) и копированием
-изменённых файлов `SDD/specs/templates`, `SDD/profiles` — миграции не требуются.
+### Project and display languages
 
-## Если вы развиваете саму платформу
+- Use `--lang ru` for a Russian project. For English, use `--lang en` or omit the flag. New projects default to English regardless of the parent directory’s settings.
+- The `lang` key under `[project]` in `sdd.toml` controls the language of new shared documents and records. Edit this setting to change the language. Existing projects without `lang` keep Russian. Running `init` again respects the project language and rejects a conflicting `--lang`.
+- `SDD_LANG=ru` or `SDD_LANG=en` sets your personal language for help, prompts and messages. To try it for one Bash command, run `SDD_LANG=en sdd validate`. Run `unset SDD_LANG` to return to the project language. Outside a project the default is English.
 
-Для нового проекта, созданного через `sdd init`, переходите к следующему разделу.
-В клоне платформы сохраните описание её модулей и отредактируйте документы вручную.
-При повторном `sdd init` ключ `--force` пропустит существующие файлы, а `--overwrite` заменит их шаблонами.
+When using `--no-vendor` with the GitLab CI template, set the project variable `SDD_INSTALL` to a command that installs a pinned CLI version from a source accessible to the runner. By default the template installs the package from the current directory. Your application’s own `pyproject.toml` does not install `sdd` automatically.
 
-1. Укажите владельца в поле `owner` каждого документа из команды ниже.
-   В `SDD/specs/resources.md` отдельно замените образцы логинов в колонке «Владелец» на имена
-   ответственных за ресурсы. При изменении кода сверяйте импорты с колонкой «Зависит от».
-   Координация берёт связи из реестра и может пропустить пересечение, если связи там нет.
-2. В `SDD/AGENTS.md` впишите название и описание проекта. В `SDD/specs/architecture.md`
-   опишите свои интеграции, протоколы и направление обмена, средства ведения логов, метрик
-   и трассировки. Если чего-то нет, так и укажите. Сверьте правила и порог покрытия в конституции.
-3. Из корня клона проверьте оставшиеся образцы. Команда показывает строки с образцами и подсказками.
-   Когда совпадений нет, `git grep` ничего не выводит и возвращает код 1.
+By default, `sdd sync` fetches the remote default branch, updates your branch by fast-forward if possible and reads coordination events from your cursor. Use `--no-merge` to leave your branch in place.
+
+At the start of work, an agent reads `AGENTS.md`, runs `sdd sync` and `sdd coord ready`, claims a task with `claim` and works in its own branch and worktree. Commits include `spec:` and, if required, `Lease:`. After checking the result the author releases the task with `release`. The integrator checks the merge result and task checkboxes. A reviewer approves the gates.
+
+### Update a project
+
+1. Save local changes and run `sdd version` from the project directory. For an external installation, upgrade the package in the same environment. For a vendored project, update the entire `sddcp/` directory, including its license, templates and language files. Check the CLI versions in your shell, hooks and CI.
+2. Compare the updated templates with your `SDD/specs/templates/` and `SDD/profiles/` files. Apply relevant changes manually. Changing `lang` preserves existing documents and custom templates. You can read documents in both languages in the same tree.
+3. Check the database address, load the project environment and run `sdd coord init` to update the schema. Then run `sdd validate` and `sdd test conformance` against dedicated test services.
+
+A routine package upgrade does not require another `init`. The `--force` option adds only missing files. **`--overwrite` replaces template files and can destroy your edits.** It preserves the existing `.env` and applies the project ports set there. Save edits and check project settings before overwriting files.
+
+## Developing the platform itself
+
+If you are working on your own project, go to the next section. In the platform repository, run `sdd template sync` and then `sdd template check` after changing workflow files. Keep the platform module descriptions and edit the documents manually. Avoid running `sdd init` in the platform root to update these documents.
+
+1. Fill in the `owner` field in each document listed by the command below. In `SDD/specs/resources.md`, also replace the sample account names in the owner column. When code changes, compare imports with the dependencies column. Coordination reads these relationships from the registry and can miss an overlap if a dependency is absent.
+2. Enter the project name and description in `SDD/AGENTS.md`. In `SDD/specs/architecture.md` describe integrations, protocols, data flow, logging, metrics and tracing. Say explicitly when something is absent. Check the rules and coverage threshold in the constitution.
+3. Check for remaining placeholders from the platform root. The following command looks for sample values and prompts, including Russian text in the source files. With no matches `git grep` prints nothing and exits with code 1.
 
 ```bash
 git grep -nE '^(owner: *[{]|your-|[-|].*your-|[^>#<].*(замените|In/Out/Both|выбор развёртывания))' -- SDD/AGENTS.md SDD/specs/constitution.md SDD/specs/architecture.md SDD/specs/resources.md
 ```
 
-Запустите `sdd validate` для проверки структуры документов. Обычный текст вида `your-…`
-может пройти эту проверку. Путь `SDD/prd/core.md` в реестре отведён для будущего PRD.
-На первом шаге ниже создайте файл по шаблону `SDD/prd/core-TEMPLATE.md`.
+Run `sdd validate` to check document structure. Plain text such as `your-…` can pass validation. The registry reserves `SDD/prd/core.md` for the product requirements document (PRD). In the first step below, create it from `SDD/prd/core-TEMPLATE.md`.
 
-## Разворачивание проекта
+## Project setup
 
-Пути указаны от корня нового проекта. В режиме `approvals` укажите в `--by` имя одобряющего.
-Только при одиночной работе, если вы сами владелец документа, добавьте `--self`.
-В режиме `mr` одобрение проходит через слияние MR с отдельным коммитом ревьюера по
-`SDD/skills/gate-in-mr.md`. Команды `sdd approve` в этом режиме не применяются.
+All paths below start at the new project root. In `approvals` mode, set `--by` to the approver’s name. Add `--self` only when working alone and approving a document you own. In `mr` mode, approval takes effect when a merge request (MR) containing a separate reviewer commit is merged. Follow `SDD/skills/gate-in-mr.md`. The `sdd approve` commands do not apply in that mode.
 
-1. **PRD-ядро**: по `SDD/prd/prompts/generate.md` подготовьте `SDD/prd/core.md` → `sdd approve prd --by <имя>`.
-2. **GATE 1**: агент (старт — `SDD/PROMPT.md`) заполняет `SDD/specs/constitution.md` и
-   `SDD/specs/architecture.md` → `sdd approve gate1 --by <имя>`.
-   Инструкции `SDD/AGENTS.md` одобряются отдельно → `sdd approve agents --by <имя>`.
-   Реестр ресурсов (`kind:name`) в `SDD/specs/resources.md` имеет свой гейт → `sdd approve registry --by <имя>`.
-3. **Ежедневный цикл**: `sdd new <type> <slug>` → requirements → GATE 2 → plan + `resources:` + ADR
-   (+ `emit decision`) → tasks → GATE 3 → `ready` → `claim` → работа → `release` → GATE 4.
-4. **Классы задач**: `arch` (ADR, реестр), `analysis` (report.md), `ops` (runbook, evidence,
-   одобрение prod-шагов), `infra` — тот же цикл, свой профиль.
+1. **Core PRD.** Follow `SDD/prd/prompts/generate.md` to prepare `SDD/prd/core.md`. Approve with `sdd approve prd --by <name>`.
+2. **GATE 1.** Start the agent with `SDD/PROMPT.md`. It fills in `SDD/specs/constitution.md` and `SDD/specs/architecture.md`. Approve these with `sdd approve gate1 --by <name>`. Approve `SDD/AGENTS.md` separately with `sdd approve agents --by <name>`. The `kind:name` resource registry in `SDD/specs/resources.md` also has its own gate. Use `sdd approve registry --by <name>`.
+3. **Daily workflow.** `sdd new <type> <slug>` → requirements → GATE 2 → plan with `resources:`, architecture decision record (ADR) where needed and `emit decision` → tasks → GATE 3 → `ready` → `claim` → work → `release` → GATE 4.
+   In `approvals` mode, review requirements, the plan and the final result with `sdd approve <ID> gate2 --by <name>`, `sdd approve <ID> gate3 --by <name>` and `sdd approve <ID> gate4 --by <name>`. A `quick` spec only needs GATE 2 and GATE 4.
+4. **Task classes.** `arch` (ADR and registry), `analysis` (`report.md`), `ops` (runbook, evidence and production approvals) and `infra` follow the same workflow with their own profiles.
 
-## Гранулярность реестра ресурсов
+Steps 1 and 2 establish your project rules. Follow the sequence yourself. The program does not require records of those gates to create your first specification. See the [agent instructions for a new project](sddcp/i18n/templates/en/SDD/AGENTS.md).
 
-Footprint-координация ровно настолько параллельна, насколько честен реестр `SDD/specs/resources.md`.
-Правило: ресурс = модуль с собственным жизненным циклом; корневые
-агрегаты («всё ядро», «весь бэкенд») запрещены — один lease на них блокирует всё зависимое. Если
-`coord_status().starved` держится — дробите реестр или переключайте `[coord] footprint = direct`.
+## Resource registry granularity
 
-## Тест «несколько агентов на одном проекте»
+The detail in `SDD/specs/resources.md` determines how much work can proceed in parallel. Give each module with its own lifecycle a resource. Avoid umbrella resources such as “the entire core” or “the entire backend”. One lease would block every dependent. If `coord_status().starved` persists, split the resources into smaller units or switch to `[coord] footprint = direct`.
 
-Автоматический сценарий — `sdd test e2e` (копирует репозиторий во временный каталог, проходит гейты как
-`e2e`, двумя holder'ами проверяет `ready/claim/release`, транзитивное исключение ресурсов, истечение lease
-во время работы, кросс-клоновый резерв slug, git-хуки, графовые тулы).
+## Test with multiple agents on one project
 
-Ручной сценарий с копиями Claude Code:
+The automatic scenario, `sdd test e2e`, copies the repository into a temporary directory, runs the gates as `e2e` and uses two holders to exercise `ready/claim/release`, transitive resource exclusions, lease expiration during work, slug reservations across clones, Git hooks and graph tools.
 
-1. Поднимите стенд, координацию и граф одной строкой. Порты: стенд платформы занимает на 127.0.0.1 те же три
-   порта, что названы в «Быстром старте»; если хотя бы один занят, сначала (а) или (б) из «Порт стенда занят»
-   там же. Цепочка через `&&` остановится на упавшем подъёме, и `sdd coord init` не уйдёт в чужой стенд:
+To try this manually with multiple Claude Code sessions, follow these steps.
+
+1. Start the local services, coordination and the graph in one chain. The platform uses the same three ports on 127.0.0.1 as the quick start. If any port is busy, first follow (a) or (b) under “Port already in use”. The `&&` chain stops on startup failure, keeping `sdd coord init` from contacting another service.
    `set -a; . ./.env; set +a && docker compose up -d --wait && sdd coord init && sdd graph enable && sdd graph ingest`
-2. Одобрите спеку с 3+ задачами (gate2, gate3); ресурсы у задач разные.
-3. Запустите 2–3 копии Claude Code, у каждой — СВОЯ личность. Holder лизы — чекаут и имя агента, а не
-   терминал и не процесс (абзац про `holder` в «Быстром старте»): копии из одного каталога под одним именем —
-   один holder, и повторная заявка его же задачи удастся («already held by you — renewed»), а не вернёт
-   `ok:false`. Поэтому каждой копии — свой worktree (`git worktree add ../wt-<n>` или `--worktree`): своя
-   `.sdd/session` — уже свой holder; имя копии закрепите файлом `.sdd/agent` её дерева — он старше `SDD_AGENT`,
-   который `.mcp.json` ставит всем один и тот же. Разные `SDD_AGENT` MCP-серверам ОДНОГО каталога не помогают:
-   CLI и хуки этого каталога берут имя из `.sdd/agent.session`, а его перезаписывает MCP-сервер при первом
-   обращении к координации, то есть это имя последнего обратившегося. Без имени координация отказывает: заглушка
-   `agent` — не личность.
-4. В каждой: «Follow AGENTS.md; take the next ready task». Ожидание: разные задачи, `list_leases`
-   показывает всех, повторный claim чужой задачи → `ok:false`.
-5. Убейте одну сессию: через TTL (`lease_ttl_s` профиля) задача возвращается в `ready()`. Событие `expired`
-   само по истечении срока не пишется: его пишет `sdd coord gc` (снимает просроченные лизы проекта) либо новая
-   заявка той же задачи, а `ready()` и `changes()` только читают. Выполните `sdd coord gc` — после него лента
-   `changes()` несёт `expired`.
+2. Approve a spec with at least three tasks (gate2, gate3). Give the tasks different resources.
+3. Start two or three Claude Code sessions with **distinct identities**. A holder is tied to a checkout and agent name, as described in the quick start. Two terminals in one directory under the same name share a holder. Claiming the same task again renews it (“already held by you — renewed”). Give each session its own worktree (`git worktree add ../wt-<n>` or `--worktree`). Separate `.sdd/session` files give them distinct holders. Set the name in `.sdd/agent` for each worktree. This takes precedence over the shared `SDD_AGENT` value set by `.mcp.json`. Different `SDD_AGENT` values on MCP servers sharing one directory are insufficient. The CLI and hooks in that directory use `.sdd/agent.session`, which each MCP server overwrites on its first coordination call. The last writer wins. Coordination rejects the placeholder `agent` as an identity.
+4. Tell each agent “Follow AGENTS.md and take the next ready task.” Expect distinct tasks, all holders in `list_leases` and `ok:false` when a different holder tries to claim an occupied task.
+5. Stop one session. After the TTL (`lease_ttl_s` in the profile), its task returns to `ready()`. Expiration alone does not write an `expired` event. Either `sdd coord gc`, which removes expired leases in the project, or a new claim on the same task records it. `ready()` and `changes()` only read state. Run `sdd coord gc` and check `changes()` for `expired`.
 
-## Ёмкость координации
+## Coordination capacity
 
-**Ёмкость координации.** Соединение с базой координации держится на время одного вызова. Сессия агента делает вызовы с частотой c, каждый держит соединение d; доля h сессий продлевает лизы кругом раз в τ (круг держит соединение d); коммиты идут с частотой b на сессию, и проверка лизы хуком держит соединение d_h. Среднее одновременных соединений `λ(N) = N · (c · d + h · d / τ + b · d_h)`; пик за прогон при n опросах — наименьшее k, при котором n · P(Пуассон(λ) > k) ≤ 0,01. Измерено прибором на стенде поставки: d = 32.2 мс, d_h = 59.4 мс. Частота сессии c = 0.0025 вызова/с — замер следа агентов 2026-12-01 (там же частота коммитов b = 0.0014/с, h = 1, τ = 200 с); число агентов X обратно пропорционально c: вызовы вдвое чаще — агентов вдвое меньше. Соединение на вызов переносит цену в подключение, поэтому у стенда есть второй предел — частота подключений: закон проверен до R* = 92 подключений в секунду на стенде поставки (Docker, `postgres:18-alpine`) процессами прибора на той же машине. Ступень двумя процессами вместо одного предел не подняла, то есть он не у процесса прибора, а у сервера или у хоста, чей процессор клиент и сервер делят. Выше R* время вызова растёт с нагрузкой, закон перестаёт быть верен и приходят отказы `saturated` (на 130 подключениях/с — d около 1,1 с). Итог X = min(X по пику, ⌊R* / (c + h/τ + b)⌋): до N = 10337 агентов (по пику 133630, по пределу стенда 10337). Исполнено меньшее: закон сверен с мерой на N = 3, 50 и 200 сессиях прибора при частоте подключений ниже R*, а R* найден ступенями при N = 200; X — расчётный предел по закону, при N порядка тысяч не исполнявшийся, и он может оказаться ниже: с числом агентов растут таблицы лиз и событий, а с ними цена `ready` и других вызовов, то есть d, которое на таком объёме не мерено. X по пику — наибольшее N, при котором предел пика плюс 25 соединений конформанса (`sdd test conformance` держит до 25 на прогон) меньше 100: предел стенда поставки — 100, это `max_connections` Postgres по умолчанию. Поднять его — добавить сервису `coord-db` своего `docker-compose.yml` строку `command: postgres -c max_connections=<n>`. Исчерпание узнаётся по тексту ответа сервера: при нелатинских `lc_messages` текст другой, и исчерпание выглядит как «координация недоступна». Хук коммита на исчерпании повторяет проверку лизы до 2 с, а не дождавшись места, пропускает коммит с предупреждением: коммит создаётся без проверки лизы, взаимное исключение в этот момент не гарантировано.
+The service holds a database connection for one call. Let each agent session make `c` calls per second, each lasting `d` seconds. A fraction `h` of sessions renew leases in rounds every `τ` seconds, with a connection held for `d` seconds per round. Each session makes `b` commits per second and the hook checks the lease for `d_h` seconds per commit.
 
-## Структура
+The average number of concurrent connections is `λ(N) = N · (c · d + h · d / τ + b · d_h)`. For `n` samples, estimate the peak as the smallest `k` such that `n · P(Poisson(λ) > k) ≤ 0.01`. A local benchmark measured `d = 32.2 ms` and `d_h = 59.4 ms`. A sample workload had `c = 0.0025` calls per second, `b = 0.0014` commits per second, `h = 1` and `τ = 200 s`. More frequent calls reduce the number of sessions the system can support.
+
+Opening a connection for each call also limits the connection rate. The benchmark and PostgreSQL (`postgres:18-alpine` in Docker) shared one host. The model held up to `R* = 92` connections per second. Two client processes reached the same limit as one, pointing to the server or the shared host. Above that rate calls took longer, the model stopped fitting and `saturated` responses appeared. At 130 connections per second, `d` was about 1.1 seconds.
+
+With the PostgreSQL default of 100 connections, reserve up to 25 for one `sdd test conformance` run. The peak bound is the largest `N` for which the estimated peak plus 25 stays below 100. In the example the peak bound is 133,630. The rate bound `⌊R* / (c + h/τ + b)⌋` gives **10,337 sessions as a theoretical upper bound**. Use the smaller of the two bounds. The model was tested at 3, 50 and 200 simulated sessions below the rate limit. Load steps at 200 sessions established `R*`. At thousands of sessions the lease and event tables grow, and costs such as `ready` may increase. Performance at that size remains unmeasured.
+
+To raise the limit, set `command: postgres -c max_connections=<n>` on `coord-db` in your `docker-compose.yml`. The client recognizes exhaustion by the server’s message. A non-Latin `lc_messages` setting may produce a general “Coordination unavailable” message instead. **The commit hook retries the lease check for up to two seconds. If it still cannot get a connection it permits the commit with a warning. Mutual exclusion is then not guaranteed.**
+
+## Repository layout
 
 ```
 .
-├── README.md · AGENTS.md · sdd.toml · pyproject.toml · .mcp.json · docker-compose.yml · .gitlab-ci.yml · CODEOWNERS
-├── SDD/          процесс: AGENTS.md, prd/, specs/ (architecture.md — архитектура, resources.md — реестр ресурсов), profiles/, adr/, memory/, approvals/
+├── README.md · README.ru.md · AGENTS.md · sdd.toml · pyproject.toml · .mcp.json · docker-compose.yml · .gitlab-ci.yml · CODEOWNERS
+├── SDD/          Workflow, AGENTS.md, prd/, specs/ (architecture.md and resources.md), profiles/, adr/, memory/, approvals/
 ├── sddcp/        CLI `sdd`: core/ (validate, new, approve, hooks) · graph/ (ingest, mcp, snapshot) · coord/ (store, service, mcp, conformance)
-├── docs/         coordination-contract.md · graph-schema.md · windows-long-paths.md
+├── docs/         coordination-contract.md · graph-schema.md · windows-long-paths.md and their English translations
 ├── tests/        e2e.sh · e2e-guard.sh · ci-local.sh
-└── githooks/     pre-commit · commit-msg · post-commit → `sdd hook …` · pre-push (только git: ветка без новых коммитов не уходит)
+└── githooks/     pre-commit · commit-msg · post-commit → `sdd hook …` · pre-push (Git only, blocks branches with no new commits)
 ```
 
-## Варианты использования
+## Deployment options
 
-| Сценарий | Координация | Граф |
+| Scenario | Coordination | Graph |
 |---|---|---|
-| Соло, локально | Postgres в docker (как здесь) или без координации (DSN не задан — `sdd new` работает, `seq` пуст). До claim и соло с координацией нужен remote с веткой по умолчанию: след заявки читается по общей истории, и спека должна лежать в ней. Команда: `git push -u origin main`; без remote — `sdd coord claim <цель> --resources kind:name` | FalkorDB локально |
-| Команда, общий сервер | один Postgres + один FalkorDB на хосте поднимает администратор своей конфигурацией (поставляемый `docker-compose.yml` — локальный стенд и образец сервисов); DSN/host через окружение; пароли и VPN обязательны | тот же |
-| CI (GitLab) | Базовый `.gitlab-ci.yml` запускает `sdd validate` и `sdd graph ingest --dry-run` в MR и на основной ветке. Проверку контракта координации запускают отдельно | Проверка ссылок без записи в граф. Для обновления графа нужен отдельный запуск |
-| Несколько проектов | `[project].name` в `sdd.toml` = namespace lease'ов, seq и графа | — |
+| Solo, local | PostgreSQL in Docker or no coordination. Without a DSN, `sdd new` works and leaves `seq` empty. Even solo, an implicit claim needs a remote with a default branch containing the spec. The service derives the resource footprint from shared history. Push with `git push -u origin main`. Without a remote, use `sdd coord claim <target> --resources kind:name`. | Local FalkorDB |
+| Team, shared server | An administrator runs one PostgreSQL and one FalkorDB instance with a custom configuration. The supplied `docker-compose.yml` provides local services and an example. Set the DSN and host in the environment. Require passwords and a VPN. | Same server |
+| CI (GitLab) | The basic `.gitlab-ci.yml` runs `sdd validate` and `sdd graph ingest --dry-run` on MRs and the default branch. Run the coordination contract checks separately. | Checks links without writing. Updating the graph takes a separate run. |
+| Multiple projects | `[project].name` in `sdd.toml` is the namespace for leases, `seq` and the graph. | — |
 
-## Лицензии
+## Licenses
 
-Платформа — **Apache-2.0**: текст в `LICENSE` в корне и в `sddcp/LICENSE` внутри пакета. Вторая копия
-нужна не для порядка: `sdd init` по умолчанию ВЕНДОРИТ каталог `sddcp/` в создаваемый проект, и без
-лицензии внутри пакета перенимающий получал бы копию кода без условий использования. В собранном wheel обе
-копии на месте (`dist-info/licenses/LICENSE` и `sddcp/LICENSE`), метаданные несут
-`License-Expression: Apache-2.0`.
+The platform uses **Apache-2.0**. The license text is in `LICENSE` at the root and in `sddcp/LICENSE` inside the package. By default `sdd init` copies `sddcp/` into each new project, including the license. The wheel contains `dist-info/licenses/LICENSE` and `sddcp/LICENSE`. Its metadata includes `License-Expression: Apache-2.0`.
 
-**Базовая установка не несёт чужого кода**: `pip install .` без extras ставит только ядро, а оно работает
-на stdlib. Сторонние лицензии появляются вместе с extras, и у них
-ДВА РАЗНЫХ режима — это различение важнее списка:
+The basic `pip install .` installation uses only the standard library. Optional extras add third-party packages. When distributing the software, check the terms of the packages you include.
 
-**Устанавливается вместе с кодом** (лицензия действует на то, что вы распространяете):
+**Packages installed with the code**
 
-| пакет | лицензия | откуда факт | в каких extras |
+| Package | License | Source | Extras |
 |---|---|---|---|
-| `psycopg`, `psycopg-binary` | LGPL-3.0-only | поле `License-Expression` метаданных пакета | `coord`, `all` |
-| `falkordb` (клиент) | MIT | классификатор метаданных | `graph`, `all` |
-| `mcp` | MIT | классификатор метаданных | `graph`, `coord`, `all` |
-| `redis` | MIT | классификатор метаданных | транзитивно через клиент FalkorDB |
+| `psycopg`, `psycopg-binary` | LGPL-3.0-only | Package metadata field `License-Expression` | `coord`, `all` |
+| `falkordb` client | MIT | Metadata classifier | `graph`, `all` |
+| `mcp` | MIT | Metadata classifier | `graph`, `coord`, `all` |
+| `redis` | MIT | Metadata classifier | Transitive dependency of the FalkorDB client |
 
-**Тянется образом при запуске** (мы это не распространяем — вы скачиваете сами):
+**Server images downloaded separately at startup**
 
-| что | лицензия | откуда факт |
+| Service | License | Source |
 |---|---|---|
-| сервер FalkorDB, образ `falkordb/falkordb:v4.20.4` (`docker-compose.yml`) | SSPL | публичные условия проекта FalkorDB; у образа нет метки лицензии (`docker image inspect … .Config.Labels` → `null`), поэтому факт НЕ измерен локально и подписан источником |
-| PostgreSQL 18, образ `postgres:18-alpine` | PostgreSQL License | публичные условия проекта PostgreSQL |
+| FalkorDB server, `falkordb/falkordb:v4.20.4` in `docker-compose.yml` | SSPL | Public FalkorDB project terms. The image has no license label (`docker image inspect … .Config.Labels` returns `null`). |
+| PostgreSQL 18, `postgres:18-alpine` | PostgreSQL License | Public PostgreSQL project terms |
 
-Почему это разделено: условия установленной зависимости касаются вашего дистрибутива, а условия образа —
-того, кто предоставляет сервис на этом сервере. Для SSPL различие существенное, и смешивать два режима в
-один список значило бы говорить читателю неверное про оба.
+The images are downloaded by the operator. Their terms concern the party running the service, which is especially relevant for SSPL. Check those terms separately from the licenses of installed client packages.
 
-## Диагностика
+## Troubleshooting
 
-Слияния по очереди ведёт один интегратор. Начните с чистой актуальной `main`. После слияния в GitLab сначала обновите локальную `main` до коммита слияния. Выберите один из двух вариантов `sdd integrate` в таблице ниже. Проверьте результат команды, отметки задач и журнал. Если есть удалённый репозиторий, передайте новые коммиты отдельной командой `git push <remote> main`.
+One integrator handles queued merges. Start with a clean, up-to-date `main`. If GitLab merged the branch, first update your local `main` to the merge commit. Choose one of the two `sdd integrate` forms below. Check the command result, task checkboxes and journal. If you have a remote, send the new commits separately with `git push <remote> main`.
 
-Событие `merged`, статус слияния в очереди и обновление графа могут появиться до отправки коммитов
-на сервер. После `--post-merge` слияние уже может быть на сервере, а отметки задач ещё только
-в локальном коммите. Перед выдачей следующей задачи сравните результат
-`git rev-parse main` с первым полем ответа `git ls-remote <remote> refs/heads/main`.
-Вместо `<remote>` укажите имя удалённого репозитория, вместо `main` — имя основной ветки.
+The `merged` event, queue status and graph update may appear before the commits reach the server. With `--post-merge` the merge itself may already be on the server while the task checkboxes are still in a local commit. Before assigning the next task, compare `git rev-parse main` with the first field of `git ls-remote <remote> refs/heads/main`. Substitute your remote name and default branch for `<remote>` and `main`.
 
-Если отправка не удалась, ответ пуст или хеши различаются, приостановите выдачу задач.
-Сверьте историю веток, отметки задач и журнал с лентой координации и графом. Согласуйте
-расхождения и повторите проверку. При работе без удалённого репозитория достаточно местной проверки.
+If pushing fails, the response is empty or the hashes differ, pause task assignment. Compare branch history, task checkboxes and the journal with the coordination event stream and graph. Reconcile differences and repeat the check. Without a remote, the local check is sufficient.
 
-| Симптом | Действие |
+| Symptom or question | Action |
 |---|---|
-| Какая платформа исполняет `sdd` и хуки проекта / `[warn] платформа: …` перед командой | `sdd version` — положение пакета (внешний чекаут / репозиторий проекта / не git), ревизия, правки, отставание от upstream по локальным ссылкам (без fetch), пин и сверка; `sdd version --pin` записывает ревизию внешнего чекаута в `[platform] rev` `sdd.toml`; `[platform] enforce = true` — `pre-commit` и `commit-msg` отказывают при расхождении с пином; выключить проверку — `SDD_PLATFORM_CHECK=0`. `enforce` — страховка от случайно устаревшей платформы, не защита: её обходят `SDD_PLATFORM_CHECK=0`, `git commit --no-verify` и правка рабочего дерева |
-| Стенд замусорен после e2e/conformance/ci-local | из копии с включённой записью (`gc` — сторона записи, и с `--dry-run` тоже): `sdd graph gc --prefix e2e-,conformance-,ci-local- --dry-run` и `sdd coord purge --prefix e2e-,conformance-,ci-local- --dry-run`; без `--dry-run` — удаление |
-| Интегратор: ветка агента готова (`release(done)`) | соло — интегратор сам запускает `sdd integrate spec/<id>/T-NN` на чистом `main` вместо кнопки Merge: merge (конфликт → `merge --abort`, `{"error":"conflict","files":[…]}`) → `sdd validate --fix` → `sdd task done` по сверке `Lease:` для всех целей ветки (`targets_for_leases`; без release → `skipped`) → итоговая строка в `journal.md` → один docs-коммит `integrate: <branch> → main (…)` → событие `merged{branch, merge_commit, commits, targets}` в `changes()` — агенты синхронизируются по нему. С GitLab, когда MR уже влит кнопкой Merge, — `sdd integrate --post-merge <sha merge-коммита>` на `main`: то же без merge; SHA с одним родителем (не merge-коммит) — отказ. `--dry-run` показывает коммиты/lease'ы/цели без merge; `--no-coord` — merge + validate + коммит без отметок. Провал после merge — данные со `stage` (`validate` → `git reset --hard ORIG_HEAD`; `commit` → починить и `git commit`; событие не ушло → напечатана команда `sdd coord emit merged …`) |
-| Два агента на одной машине | каждый в своём worktree вызывает `python -m sddcp …` (код своего чекаута), не `sdd` из PATH; вне каталога репозитория `python -m sddcp` тоже импортирует editable-установку соседнего чекаута — запускайте из корня своего чекаута или задайте `PYTHONPATH=<путь к чекауту>`; гейт ставит другой агент/человек (`sdd approve --by <не owner>`), `[x]` — интегратор после `release(done)` |
-| `coord_status` → «координация недоступна» | `docker compose up -d coord-db`; проверьте DSN (в нём `127.0.0.1`, не `localhost`); агент работает в advisory-режиме |
-| `coord_status` или `sdd coord …` → `mode: saturated` | координация жива, свободного соединения нет: повторите вызов через несколько секунд, стенд поднимать не нужно. Держится — агентов больше, чем вмещает предел соединений (раздел «Ёмкость координации»): поднимите `max_connections` или уменьшите число агентов. Прочие команды `sdd` (кроме `sdd coord` и хука коммита) на исчерпании пишут «координация недоступна» |
-| `claim` → `ok:false` | цель занята — `ready()` даст следующую; `list_leases` покажет holder |
-| `sdd integrate` показал `gate_stale` / `validate` — «документ изменён относительно записи гейта» | ветка правит одобренный документ: после merge гейт потребуется поставить заново (`sdd approve <id> <gate> --by <ревьюер>`); статус документа при правке возвращают в `in-review` |
-| `commit-msg`: «коммит кода должен нести трейлер `Lease: <uuid>`» | правило `[hooks] require_lease = true`: код (путь вне документов процесса `[hooks] doc_prefixes`, без ключа — только `SDD/`, и вне `exempt_prefixes`; `tests/` и `githooks/` — код) коммитится под задачей. Два выхода: `claim` цели и `Lease: <lease_id>` в сообщении — или `spec: none`, если это шаг вне задачи (интегратор, правка между гейтами). Отказ виден и в CI: `sdd hook commit-range <база>` |
-| Что означают поля вывода `sdd sync` | stdout — ровно один JSON: `ok`, `branch`, `merged` (`{from,to}` или `null`, если HEAD не сдвинут: нечего сдвигать, расхождение, база недоступна, `--no-merge`), `base_source` (без `--no-merge`; откуда взят кончик default-ветки: `remote` \| `remote-stale` \| `local` \| `local-ahead`; `unrecoverable` — ответчик кончика не ответил), `base_tip` (без `--no-merge`; кончик, против которого сверялись, 12 знаков sha; есть, когда кончик найден и общий предок есть), `base_warnings` (без `--no-merge`; предупреждения ответчика о базе — они же строки `[warn] base:` в stderr; это не сигналы `warnings[]`), `events[]`, `next_cursor` (сохраняется в `.sdd/cursor`), `oldest_cursor` (горизонт retention), `first_run` (курсора не было — прочитан хвост, а не вся история), `warnings[] {target, kind, detail}` (у `diverged` и `base_unavailable` цель — `branch:<ветка>`), `hint`, `coord`/`coord_error` (координация недоступна). Отказ: `error`, `stage` (`precondition` \| `merge`; падение координации — не отказ, а `coord: skipped`), `branch` и `hint` (у отказа «git недоступен» — только `error` и `stage`); отказ стадии `merge` несёт и `detail` (вывод git), `base_source`, `base_warnings`. Человеческие строки идут в stderr — stdout остаётся машинным даже при падении координации в полёте |
-| Из чего складываются «мои цели» в `sdd sync` | три источника, и каждый привязан к holder'у: живые lease'ы этого holder'а, его **собственные** записи `completed` (не проектный список — иначе чужая закрытая задача той же спеки делала бы спеку вашей) и ветки задач `spec/<spec-id>/T-NN` **ваших** спек в этом клоне (`owner` во front matter ↔ `git config user.name`; текущая ветка — ваша всегда). Ветки нужны потому, что после `[x]` и после истечения lease'а координация о вашей работе уже ничего не помнит. Снимок читающий (`read_state`): `sync` не зовёт `ready`/`claim`/`renew`/`release` и ничего не меняет |
-| `sdd sync` показал `remark_open` / что такое замечание | канал «ревьюер → автор» как данные: `sdd remark add <spec> --doc requirements\|plan\|tasks\|spec [--req REQ-NN] --text "…" [--to <агент>]` (адресат по умолчанию — `owner` спеки; `--req`, которого нет в документе, отклоняется: замечание к несуществующему требованию неадресуемо), `sdd remark list [--spec] [--mine] [--open]`, `sdd remark resolve <id> --accepted\|--rejected --why '…'`. Три состояния — `open`, `accepted`, `rejected`; переход только из `open`, `--rejected` без `--why` отклоняется, исход пишется строкой в `journal.md` спеки. Сигнал `remark_open` в `sync` информирующий (rc 0) и адресный: приходит только тому, кто указан в `to` (имя сверяется как личность — `dev-one`, `Dev-One` и `dev-one <dev-one@local>` один человек), и **повторяется на каждом `sync`, пока замечание открыто** — он строится из состояния, а не из окна событий, поэтому сдвиг курсора его не гасит; исчезает только после `resolve`. `add` не верит себе, а сверяет ленту: если под ключом идемпотентности (`sha256` от спеки, автора, документа, требования, адресата и **полного** текста) уже лежит чужая запись — rc 1 и `id` того, что лежит, замечание не создано. `resolve` отделяет опубликованное решение от строки журнала: при отказе записи — один JSON с `journal: null` и `journal_error`, rc 1 и подсказка `sdd task journal <spec>`; решение при этом уже в ленте, и это сказано. GATE 4 называет открытые замечания спеки, но не блокирует приёмку — адресатом может быть сам ревьюер |
-| Пустой ответ команды: что он означает | `sdd remark list` несёт `since_cursor` (факт: с какого курсора собрано состояние) и `orphan_resolves` (доказанная потеря: решение видно, а текста нет — `add` вычищен `gc`). Булева признака полноты истории нет намеренно: клиент его вывести не может, и ответ это признаёт, а не имитирует уверенность флагом. `sdd dod` несёт `applicable`: `false` — у главного документа нет заголовка секции DONE, правило не применяется, а не «приёмка сошлась». Оговорка к `sdd sync`: `oldest_cursor` и `next_cursor` считаются по **всем** событиям проекта, а не по вашим — это горизонт истории проекта, а не «мой горизонт»; ваши цели фильтруются отдельно (`warnings[]`) |
-| `sdd sync` вернул код `3` | синхронизация прошла, но нужно действие. `lease_lost` — цель больше не ваша (истёк TTL или её перехватил другой holder; `sync` видит это по снимку живых lease'ов, не продлевая лизу `renew`): остановитесь, не коммитьте под старым `Lease:`, `claim` заново. `resync` — ваш курсор старше горизонта `changes()` (события подчистил `gc`): часть истории потеряна, перечитайте состояние (`ready()`, `list_leases`, `specs/INDEX.md`); признак приходит от сервера, клиент его не домысливает. `behind` — прочитан предел страниц за вызов, за курсором остались события: повторите `sdd sync`. Остальные коды: **`0`** — синхронизировано, в том числе при недоступной координации (`coord: skipped`, advisory-режим) и при информирующих `merged_mine` (ваша ветка/спека влита — `git rebase <ref>` для следующей задачи цепочки; `<ref>` — кончик default-ветки, названный в `detail`), `diverged` (ветка позади кончика и впереди него, fast-forward невозможен — `git rebase <ref>` из `detail`, затем `sdd sync`; события читаются, если координация доступна), `base_unavailable` (кончика нет, нет общего предка или ответчик не ответил — сдвигать не к чему; события читаются, если координация доступна), `decision_overlap` (решение по вашему ресурсу — прочитайте ADR) и `spec_status_mine` (вашу спеку приняли или вернули в `in-review`); **`1`** — отказ (`stage`: `precondition` — не репозиторий/грязное дерево, до fetch и до изменений; `merge` — `merge --ff-only` отказал без расхождения, помеха рабочего дерева: `git status`; ветка и рабочее дерево не тронуты, но fetch уже обновил ссылки remote) |
-| `sdd approve … gate4` → «DoD не пройден» / `sdd dod` → `applicable: false` | машинный DoD применим к спеке любого типа, у главного документа которой есть секция `## DONE`, — а она есть в шаблоне каждого типа (`sdd new` кладёт её в `spec.md` у quick и в `requirements.md` у остальных). `applicable: false` — признак документа, а не типа: у главного документа нет заголовка секции DONE (спека написана руками или старше шаблона), и тогда критерии приёмки — класс-чеклист `SDD/specs/definition-of-done.md`, а `sdd dod` так и отвечает (`applicable: false`). Заголовок есть, а пункты не разобраны (`empty_section`) — отказ: критерии записываются как `- [ ] …`. Приёмка идёт по критериям самой спеки: отметьте выполненные пункты `[x]` и повторите. Пункт с условием `<!-- check: … -->` проверяется машиной, и галочка его не заменяет. Сознательный обход — `--no-dod`: помечает запись в `approvals/` и пишет строку в `journal.md` |
-| `renew` → `lost` | lease истёк: остановитесь, `changes()`, `claim` заново |
-| `graph_status` → `stale: true` | `sdd graph ingest` из копии с включённой записью |
-| «граф не пересобран: запись графа в этой копии не включена — sdd graph enable» (`approve`, `ingest`; у `gc` — «графы не тронуты: …»), «метка записи графа — от другой копии» или «— с другой машины» | запись графа из этой копии не включена: клон, worktree, архив и копия каталога разрешения не несут (метка помнит корень копии и имя машины), а читать граф можно из любой. Включить — `sdd graph enable` (метка `.sdd/graph-enabled`, вне git), снять — `sdd graph disable`; `sdd graph ingest --host <хост>` — разрешение одной команды, метку оно не спрашивает. Не включайте запись, чтобы заглушить отказ: включённая копия заменяет граф проекта сборкой своего дерева |
-| `sdd validate`: «resources … не найден в реестре» | добавьте строку `kind:name` в `specs/resources.md` |
-| `sdd validate`: «нет uid» | спека создана мимо `sdd new` — добавьте `uid:` (`python -c "from sddcp.core.common import uuid7;print(uuid7())"`) |
+| Which platform runs the project CLI and hooks? | `sdd version` shows the package location (external checkout, project repository or outside Git), revision, edits, distance behind upstream based on local refs without fetching, and pin status. `sdd version --pin` records the external checkout’s revision as `[platform] rev` in `sdd.toml`. With `[platform] enforce = true`, `pre-commit` and `commit-msg` reject mismatches. This helps prevent accidental use of stale tools. `SDD_PLATFORM_CHECK=0`, `git commit --no-verify` and worktree changes can bypass it. |
+| Leftover data after e2e, conformance or ci-local | In a checkout with graph writes enabled, preview cleanup with `sdd graph gc --prefix e2e-,conformance-,ci-local- --dry-run` and `sdd coord purge --prefix e2e-,conformance-,ci-local- --dry-run`. Graph `gc` requires write permission even for the preview. Omitting `--dry-run` deletes the selected data. |
+| An agent’s branch is ready, `release(done)` | For a local merge, the integrator runs `sdd integrate spec/<id>/T-NN` on clean `main`. It merges the branch, runs `sdd validate --fix` and calls `sdd task done` for branch targets found through `Lease:` and `targets_for_leases`. Targets without a release are `skipped`. It appends a final line to `journal.md`, makes one documentation commit `integrate: <branch> → main (…)` and sends `merged{branch, merge_commit, commits, targets}` to `changes()` for agents to sync. A conflict triggers `merge --abort` and `{"error":"conflict","files":[…]}`. If GitLab already merged the MR, run `sdd integrate --post-merge <merge-commit-sha>` on `main` to complete the remaining steps. A single-parent commit is rejected. `--dry-run` shows commits, leases and targets without merging. `--no-coord` merges, validates and commits without checking off tasks. For failures after the merge, check `stage`. A `validate` failure may call for `git reset --hard ORIG_HEAD` only after saving local changes and checking the intended recovery point. For `commit`, fix the problem and run `git commit`. If publishing the event failed, use the printed `sdd coord emit merged …` command. |
+| Two agents on one machine | In each worktree with a local package copy, run `python -m sddcp …` from its root. The `sdd` on PATH, or `python -m sddcp` from outside the repository, may use another checkout’s editable install. You can also set `PYTHONPATH=<checkout-path>`. In `approvals` mode, someone other than the spec owner approves the gate, for example with `sdd approve <ID> gate2 --by <reviewer>`. The integrator checks off `[x]` after `release(done)`. |
+| `coord_status` reports “Coordination unavailable” | Run `docker compose up -d coord-db` and check the DSN. Use `127.0.0.1` instead of `localhost`. The agent operates in advisory mode. |
+| `coord_status` or `sdd coord …` returns `mode: saturated` | The service is running but has no free connections. Retry after a few seconds. If it persists, increase `max_connections` or reduce the agent count. See “Coordination capacity”. Other `sdd` commands, apart from `sdd coord` and the commit hook, report “Coordination unavailable” on exhaustion. |
+| `claim` returns `ok:false` | If another holder has the target, use `ready()` to select other work. `list_leases` shows the holder. |
+| `sdd integrate` reports `gate_stale` or `validate` flags a change since approval | The branch edits an approved document. Return it to `in-review` when editing. After merging, repeat the gate. In approvals mode use `sdd approve <id> <gate> --by <reviewer>`. |
+| `commit-msg` requires a `Lease: <uuid>` trailer | Under `[hooks] require_lease = true`, code needs a task lease. Code includes paths outside `[hooks] doc_prefixes` (default `SDD/`) and `exempt_prefixes`, including `tests/` and `githooks/`. Claim the target and add `Lease: <lease_id>` to the message. Use `spec: none` for work outside a task, such as an integrator step or an edit between gates. CI checks the rule with `sdd hook commit-range <base>`. |
+| What fields does `sdd sync` return? | Standard output contains one JSON object. `ok`, `branch` and `merged` describe the result. `merged` is `{from,to}` or `null` if HEAD stayed put because it was current, the histories diverged, the base was unavailable or you passed `--no-merge`. Without that flag, `base_source` gives the default branch tip source (`remote`, `remote-stale`, `local`, `local-ahead` or `unrecoverable` if lookup failed). `base_tip` holds a 12-character SHA when a tip and common ancestor exist. `base_warnings` mirrors `[warn] base:` messages on stderr, separately from `warnings[]`. The response includes `events[]`, `next_cursor` (saved in `.sdd/cursor`), `oldest_cursor` (retention boundary), `first_run` (no cursor, so only the tail was read), `warnings[] {target, kind, detail}`, `hint` and, if unavailable, `coord`/`coord_error`. For `diverged` and `base_unavailable` the target is `branch:<branch>`. A refusal has `error`, `stage` (`precondition` or `merge`), `branch` and `hint`. If Git is unavailable, only `error` and `stage` appear. A `merge` refusal adds `detail` (Git output), `base_source` and `base_warnings`. A coordination outage yields `coord: skipped`. Human-readable messages go to stderr even if coordination fails mid-command. |
+| How does `sdd sync` determine my targets? | It uses this holder’s live leases, its own `completed` records and task branches `spec/<spec-id>/T-NN` for your specs in this clone. Spec ownership matches front matter `owner` against `git config user.name`. The current branch always counts as yours. Branches keep the work visible after a task is checked off or the lease expires. Another holder’s completed task on the same spec does not give you ownership. The coordination snapshot uses `read_state`. It does not call `ready`, `claim`, `renew` or `release`. |
+| `sdd sync` reports `remark_open` | A reviewer can send a comment with `sdd remark add <spec> --doc requirements\|plan\|tasks\|spec [--req REQ-NN] --text "…" [--to <agent>]`. The recipient defaults to `owner`. An unknown `--req` is rejected. Use `sdd remark list [--spec <ID>] [--mine] [--open]` and `sdd remark resolve <id> --accepted\|--rejected --why '…'`. Only `open` can change to `accepted` or `rejected`. Rejection requires `--why`. The result goes into the spec’s `journal.md`. `remark_open` is informational (exit 0) and reaches only the named recipient. `dev-one`, `Dev-One` and `dev-one <dev-one@local>` identify the same person. Every sync repeats the signal until resolution, regardless of cursor movement. `add` checks the event stream for an existing idempotency key (SHA-256 of spec, author, document, requirement, recipient and full text). If a different entry already occupies it, the command returns 1 with the existing `id` and creates no comment. If `resolve` publishes the decision but cannot update the journal, it returns 1 with `journal: null`, `journal_error` and a hint to run `sdd task journal <spec>`. GATE 4 lists open comments without blocking acceptance, since the reviewer may be the recipient. |
+| What does an empty response mean? | `sdd remark list` returns `since_cursor` (where reconstruction started) and `orphan_resolves` (a resolution remains after `gc` removed the original comment). The client cannot infer complete history, so there is no completeness flag. `sdd dod` returns `applicable: false` when the main document has no DONE heading. This does not certify acceptance. For `sdd sync`, `oldest_cursor` and `next_cursor` cover all project events. Warnings for your own targets are filtered separately in `warnings[]`. |
+| `sdd sync` exits with `3` | Sync completed and action is required. For `lease_lost`, stop using the old `Lease:` and claim again. Sync reads live leases without renewing them. For `resync`, the cursor predates the retained event history. Reread `ready()`, `list_leases` and `specs/INDEX.md`. The server reports this loss. For `behind`, the page limit was reached with more events available. Repeat `sdd sync`. Exit **0** also covers unavailable coordination (`coord: skipped`), `merged_mine` (your branch or spec was merged, use `git rebase <ref>` from `detail` for the next task), `diverged` (fast-forward impossible, rebase on the tip in `detail` and run `sdd sync`), `base_unavailable` (no tip, no common ancestor or lookup failed), `decision_overlap` (read the ADR affecting your resource) and `spec_status_mine` (accepted or returned to `in-review`). On divergence or missing base, events are still read if coordination is available. Exit **1** means refusal. At `precondition` the directory is outside a repository or dirty, before fetch or edits. At `merge` a worktree obstacle blocked `merge --ff-only` without divergence. Check `git status`. The branch and worktree are untouched, though fetch has already updated remote refs. |
+| `sdd approve … gate4` reports “DoD failed” or `sdd dod` returns `applicable: false` | The automated DoD applies to any spec whose main document has a `## DONE` section. `sdd new` includes one in `spec.md` for quick specs and `requirements.md` for other types. A missing heading gives `applicable: false` on hand-written or older documents. Use the class checklist `SDD/specs/definition-of-done.md`. A heading without parseable entries (`empty_section`) blocks approval. Write criteria as `- [ ] …`, mark completed items `[x]` and retry. A checkbox alone cannot satisfy a machine-checked condition such as `<!-- check: … -->`. An explicit `--no-dod` override marks the record in `approvals/` and adds a line to `journal.md`. |
+| `renew` returns `lost` | The lease has expired. Stop, read `changes()` and claim the task again. |
+| `graph_status` reports `stale: true` | Run `sdd graph ingest` from a checkout enabled for graph writes. |
+| Graph writes are disabled, the graph was not rebuilt on `approve` or `ingest`, `gc` left graphs untouched, or the write marker belongs to another checkout or machine | Any checkout can read the graph. Clones, worktrees, archives and copied directories need separate write permission. The marker records the checkout root and hostname. `sdd graph enable` creates `.sdd/graph-enabled` outside Git. `sdd graph disable` removes it. `sdd graph ingest --host <host>` authorizes one operation without checking the marker. Only enable writes in the intended checkout. Its build replaces the project graph with the graph from its own tree. |
+| `sdd validate` cannot find a resource in the registry | Add the `kind:name` entry to `specs/resources.md`. |
+| `sdd validate` reports “missing uid” | A spec created outside `sdd new` needs a `uid:`. Generate one with `python -c "from sddcp.core.common import uuid7;print(uuid7())"`. |

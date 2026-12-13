@@ -19,6 +19,7 @@
 `unknown`, а не пустое значение и не пропуск поля: строка без поля — дефект, а потеря всей
 записи хуже неполной.
 """
+
 from __future__ import annotations
 
 import json
@@ -27,6 +28,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..i18n import tr
 from . import common as sdd
 
 #: Список описывает виды записей. Неизвестный вид сохраняется наравне с перечисленными.
@@ -73,8 +75,17 @@ def _head() -> str:
     """Коммит, на котором произошёл отказ. Своя обёртка, а не `hooks.git`: `hooks` зовёт этот модуль,
     и импорт в обратную сторону завёл бы цикл."""
     import subprocess
-    out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", cwd=str(sdd.REPO), timeout=10, check=False)
+
+    out = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(sdd.REPO),
+        timeout=10,
+        check=False,
+    )
     return out.stdout.strip() or UNKNOWN
 
 
@@ -89,6 +100,7 @@ def _holder() -> str:
     Закрепление имени выполняют операции, которым разрешена запись настроек.
     """
     from ..coord.service import agent_name
+
     return agent_name(migrate=False) or UNKNOWN
 
 
@@ -114,10 +126,12 @@ def _append_lock(target: Path):
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
         try:
             import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)      # ждёт до 10 с, затем бросает — тогда пишем без замка
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # ждёт до 10 с, затем бросает — тогда пишем без замка
             held = "msvcrt"
         except ImportError:
             import fcntl
+
             fcntl.flock(fd, fcntl.LOCK_EX)
             held = "fcntl"
     except Exception:
@@ -128,9 +142,11 @@ def _append_lock(target: Path):
         try:
             if held == "msvcrt":
                 import msvcrt
+
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
             elif held == "fcntl":
                 import fcntl
+
                 fcntl.flock(fd, fcntl.LOCK_UN)
         except Exception:
             pass
@@ -148,24 +164,26 @@ def write(kind: str, command: str, rule: str, sha: str | None = None, holder: st
     `git rev-parse` на каждый отказ стоит времени, которое входит в бюджет записи.
     """
     try:
-        record = {"ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "kind": str(kind or UNKNOWN),
-                  "command": str(command or UNKNOWN),
-                  "rule": str(rule or UNKNOWN),
-                  "sha": str(sha or _head()),
-                  "holder": str(holder or _holder())}
+        record = {
+            "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "kind": str(kind or UNKNOWN),
+            "command": str(command or UNKNOWN),
+            "rule": str(rule or UNKNOWN),
+            "sha": str(sha or _head()),
+            "holder": str(holder or _holder()),
+        }
         line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
         target = path()
         target.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0)
-        with _append_lock(target):      # одного `O_APPEND` на Windows НЕ ХВАТАЕТ, см. `_append_lock`
+        with _append_lock(target):  # одного `O_APPEND` на Windows НЕ ХВАТАЕТ, см. `_append_lock`
             fd = os.open(target, flags, 0o644)
             try:
-                os.write(fd, line)      # одна запись — один вызов: иначе строки двух процессов перемешаются
+                os.write(fd, line)  # одна запись — один вызов: иначе строки двух процессов перемешаются
             finally:
                 os.close(fd)
     except Exception:
-        return   # молча по построению: см. докстринг модуля
+        return  # молча по построению: см. докстринг модуля
 
 
 def read(since: str | None = None, kind: str | None = None) -> tuple[list[dict], str]:
@@ -182,7 +200,11 @@ def read(since: str | None = None, kind: str | None = None) -> tuple[list[dict],
         # Путь — ТОТ, который читался: под `SDD_TRACE_DIR` сообщение с путём по умолчанию
         # указывало бы на файл, которого никто не смотрел, а второй возврат этой же функции
         # печатает `{p}` правильно — расхождение внутри одной функции.
-        return [], f"следа нет: {p.as_posix()} не создан (ни одного отказа, исключения или вызова графа)"
+        return [], tr(
+            "core.tracelog.read.1",
+            "следа нет: {value1} не создан (ни одного отказа, исключения или вызова графа)",
+            value1=p.as_posix(),
+        )
     out: list[dict] = []
     for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
         if not ln.strip():
@@ -197,8 +219,17 @@ def read(since: str | None = None, kind: str | None = None) -> tuple[list[dict],
             continue
         out.append(rec)
     if not out:
-        what = f" с фильтрами (since={since or '—'}, kind={kind or '—'})" if (since or kind) else ""
-        return [], f"записей{what} нет, а файл есть: {p}"
+        what = (
+            tr(
+                "core.tracelog.read.2",
+                " с фильтрами (since={value1}, kind={value2})",
+                value1=since or "—",
+                value2=kind or "—",
+            )
+            if (since or kind)
+            else ""
+        )
+        return [], tr("core.tracelog.read.3", "записей{what} нет, а файл есть: {p}", what=what, p=p)
     return out, ""
 
 
@@ -233,22 +264,38 @@ def run(args) -> int:
         print(json.dumps({**data, "reason": why}, ensure_ascii=False, indent=2))
         return 0
     if why:
-        print(why)          # причина, а не пустая таблица: см. докстринг read()
+        print(why)  # причина, а не пустая таблица: см. докстринг read()
         return 0
-    print(f"след: {path()}  записей {data['записей']}")
+    print(tr("core.tracelog.run.1", "след: {path}  записей {value2}", path=path(), value2=data["записей"]))
     for k in sorted(data["виды"]):
         slot = data["виды"][k]
         print(f"  {k}: {slot['всего']}")
         for rule in sorted(slot["правила"], key=lambda r: -slot["правила"][r]["всего"]):
             r = slot["правила"][rule]
-            tail = f" (различных {r['различных']})" if r["различных"] != r["всего"] else ""
+            tail = (
+                tr("core.tracelog.run.9", " (различных {value1})", value1=r["различных"])
+                if r["различных"] != r["всего"]
+                else ""
+            )
             print(f"      {rule}: {r['всего']}{tail}")
     return 0
 
 
 def register(sub) -> None:
-    p = sub.add_parser("tracelog", help="локальный след отказов, исключений и вызовов графа: сводка по видам и правилам")
-    p.add_argument("--since", default="", help="записи не раньше даты/времени ISO (например 2026-10-09)")
-    p.add_argument("--kind", default="", choices=["", *KINDS], help="только один вид записей")
-    p.add_argument("--json", action="store_true", help="то же объектом")
+    p = sub.add_parser(
+        "tracelog",
+        help=tr(
+            "core.tracelog.register.1",
+            "локальный след отказов, исключений и вызовов графа: сводка по видам и правилам",
+        ),
+    )
+    p.add_argument(
+        "--since",
+        default="",
+        help=tr("core.tracelog.register.2", "записи не раньше даты/времени ISO (например 2026-10-09)"),
+    )
+    p.add_argument(
+        "--kind", default="", choices=["", *KINDS], help=tr("core.tracelog.register.3", "только один вид записей")
+    )
+    p.add_argument("--json", action="store_true", help=tr("core.tracelog.register.4", "то же объектом"))
     p.set_defaults(func=run)

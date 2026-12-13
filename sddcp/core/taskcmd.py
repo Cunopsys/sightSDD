@@ -17,6 +17,7 @@ post-commit хук журнал не пишет, второй коммит на 
 до merge живёт в координации (`completed`), после merge интегратор ставит `[x]` этой командой
 и коммитит (docs-only коммит, `spec:` не требуется).
 """
+
 from __future__ import annotations
 
 import os
@@ -26,13 +27,27 @@ from collections.abc import Callable, Iterator
 from functools import cache
 from pathlib import Path
 
+from ..i18n import Languages, doc_text, languages, tr, using
 from . import common as sdd
 
-HINT = "--force с пометкой в journal"
-JOURNAL_HEADER = ("# Journal — {ref}\n\n> Журнал коммитов спеки: строки дописывает интегратор "
-                  "(`sdd task done` / `sdd approve gate4` / `sdd task journal`).\n"
-                  "> Формат: дата | автор | hash | сообщение\n\n")
-JOURNAL_LINE_RE = re.compile(r"^- [^|\n]+\| [^|\n]+\| `([0-9a-f]{7,40})` \|", re.M)   # только формат строки журнала
+
+def hint() -> str:
+    return tr("core.taskcmd.module.1", "--force с пометкой в journal")
+
+
+def journal_header() -> str:
+    return doc_text(
+        "core.taskcmd.module.2",
+        "# Journal — {ref}\n"
+        "\n"
+        "> Журнал коммитов спеки: строки дописывает интегратор (`sdd task done` / `sdd approve gate4` / `sdd task "
+        "journal`).\n"
+        "> Формат: дата | автор | hash | сообщение\n"
+        "\n",
+    )
+
+
+JOURNAL_LINE_RE = re.compile(r"^- [^|\n]+\| [^|\n]+\| `([0-9a-f]{7,40})` \|", re.M)  # только формат строки журнала
 
 
 def _rc() -> str:
@@ -44,7 +59,8 @@ def _rc() -> str:
 # сравнивается целиком: T-1 и T-10 различны, REVERT-03 не называет задачу.
 TASK_REF_RE = re.compile(
     r"(?<![0-9A-Za-z_-])(?:spec/(?P<branch>[a-z0-9-]+)/|(?P<target>[a-z0-9-]+)#|"
-    r"(?P<word>[a-z0-9-]+)[ \t]+)?(?P<task>T-\d+)(?![0-9A-Za-z_-])")
+    r"(?P<word>[a-z0-9-]+)[ \t]+)?(?P<task>T-\d+)(?![0-9A-Za-z_-])"
+)
 
 
 def _task_refs(text: str, spec_id: str, read_seq: Callable[[], str | None]) -> Iterator[str]:
@@ -92,8 +108,15 @@ def spec_commit_leases(spec_id: str, ref: str = "HEAD") -> dict:
     fmt = "--format=%x1e%H%x1f%ct%x1f%an <%ae>%x1f%ad%x1f%s%x1f%B"
     specs_rel = sdd.SPECS_DIR.relative_to(sdd.REPO).as_posix()
     date = "--date=format:%Y-%m-%d %H:%M"
-    by_trailer = hooks.git("log", ref, date, "--regexp-ignore-case",
-                           f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$", fmt, cwd=_rc())
+    by_trailer = hooks.git(
+        "log",
+        ref,
+        date,
+        "--regexp-ignore-case",
+        f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$",
+        fmt,
+        cwd=_rc(),
+    )
     by_path = hooks.git("log", ref, date, fmt, "--", f"{specs_rel}/{spec_id}/", cwd=_rc())
     by_commit: dict[str, list[str]] = {}
     prev_by_commit: dict[str, list[str]] = {}
@@ -113,12 +136,16 @@ def spec_commit_leases(spec_id: str, ref: str = "HEAD") -> dict:
                 # `%B` — всё сообщение целиком, тема в нём уже есть; склейка с `subject` лишь страхует формат.
                 # Дубли убираем, порядок сохраняем: коммит может назвать T-01 и в теме, и в трейлере ветки.
                 tasks_by_commit[sha] = list(dict.fromkeys(_task_refs(f"{subject}\n{body}", spec_id, read_seq)))
-                meta[sha] = {"ct": int(ct or 0), "author": author.strip(), "date": when.strip(),
-                             "subject": subject.strip()}
+                meta[sha] = {
+                    "ct": int(ct or 0),
+                    "author": author.strip(),
+                    "date": when.strip(),
+                    "subject": subject.strip(),
+                }
     leases: list[str] = []
     for ids in by_commit.values():
         leases.extend(x for x in ids if x not in leases)
-    try:   # порядок графа (родители раньше потомков), а не committer date: коммиты в одну секунду не путаются
+    try:  # порядок графа (родители раньше потомков), а не committer date: коммиты в одну секунду не путаются
         walk = hooks.git("rev-list", "--reverse", "--topo-order", ref, cwd=_rc()).split()
         order = [s for s in walk if s in by_commit]
         order += sorted((s for s in by_commit if s not in set(order)), key=lambda s: (meta[s]["ct"], s))
@@ -127,11 +154,16 @@ def spec_commit_leases(spec_id: str, ref: str = "HEAD") -> dict:
     prev: list[str] = []
     for ids in prev_by_commit.values():
         prev.extend(x for x in ids if x not in prev)
-    return {"commits": len(by_commit), "leases": leases, "by_commit": by_commit, "meta": meta,
-            "tasks_by_commit": tasks_by_commit, "order": order, "prev": prev,
-            "prev_by_commit": prev_by_commit}
-
-
+    return {
+        "commits": len(by_commit),
+        "leases": leases,
+        "by_commit": by_commit,
+        "meta": meta,
+        "tasks_by_commit": tasks_by_commit,
+        "order": order,
+        "prev": prev,
+        "prev_by_commit": prev_by_commit,
+    }
 
 
 def last_code_commit(spec_id: str, ref: str = "HEAD", index: HistoryIndex | None = None) -> dict | None:
@@ -152,9 +184,18 @@ def last_code_commit(spec_id: str, ref: str = "HEAD", index: HistoryIndex | None
             answer = index.remember_last_code_commit(spec_id, ref, last_code_commit(spec_id, ref))
         return answer
     from . import hooks
+
     prefixes = hooks.exempt_prefixes()
-    out = hooks.git("log", ref, "--regexp-ignore-case", f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$",
-                    "--format=%x1e%ct%x1f%cd%x1f%H", "--date=format:%Y-%m-%d", "--name-only", cwd=_rc())
+    out = hooks.git(
+        "log",
+        ref,
+        "--regexp-ignore-case",
+        f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$",
+        "--format=%x1e%ct%x1f%cd%x1f%H",
+        "--date=format:%Y-%m-%d",
+        "--name-only",
+        cwd=_rc(),
+    )
     best: tuple[int, str, str] | None = None
     for rec in out.split("\x1e"):
         if "\x1f" not in rec:
@@ -168,8 +209,9 @@ def last_code_commit(spec_id: str, ref: str = "HEAD", index: HistoryIndex | None
     return {"date": best[1], "sha": best[2]} if best else None
 
 
-def code_commits_outside(spec_id: str, run_sha: str, ref: str = "HEAD",
-                         index: HistoryIndex | None = None) -> list[dict]:
+def code_commits_outside(
+    spec_id: str, run_sha: str, ref: str = "HEAD", index: HistoryIndex | None = None
+) -> list[dict]:
     """Кодовые коммиты спеки, достижимые из `ref` и НЕ достижимые из `run_sha` — то есть тот код, которого
     в прогоне не было.
 
@@ -209,15 +251,23 @@ def code_commits_outside(spec_id: str, run_sha: str, ref: str = "HEAD",
             answer = code_commits_outside(spec_id, run_sha, ref)
         return answer
     from . import hooks
+
     prefixes = hooks.exempt_prefixes()
     rng = f"{run_sha}..{ref}"
     out: dict[str, dict] = {}
     # ОДИН запрос на оба вида коммитов: merge опознаётся по числу родителей в `%P`. Два запроса
     # (обычные плюс `--merges`) вдвое умножили бы число процессов git, а их цена здесь и есть предмет:
     # предикат зовётся много раз за полный `sdd validate`.
-    log = hooks.git("log", rng, "--regexp-ignore-case",
-                    f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$",
-                    "--format=%x1e%cd%x1f%H%x1f%P", "--date=format:%Y-%m-%d", "--name-only", cwd=_rc())
+    log = hooks.git(
+        "log",
+        rng,
+        "--regexp-ignore-case",
+        f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$",
+        "--format=%x1e%cd%x1f%H%x1f%P",
+        "--date=format:%Y-%m-%d",
+        "--name-only",
+        cwd=_rc(),
+    )
     for rec in log.split("\x1e"):
         if "\x1f" not in rec:
             continue
@@ -236,18 +286,16 @@ def code_commits_outside(spec_id: str, run_sha: str, ref: str = "HEAD",
             if code:
                 out[sha] = {"sha": sha, "date": date, "files": code, "merge": True}
             continue
-        code = [f.strip() for f in files.splitlines()
-                if f.strip() and not hooks.is_docs_or_config(f.strip(), prefixes)]
+        code = [f.strip() for f in files.splitlines() if f.strip() and not hooks.is_docs_or_config(f.strip(), prefixes)]
         if code:
             out[sha] = {"sha": sha, "date": date, "files": code, "merge": False}
     return sorted(out.values(), key=lambda c: c["date"])
 
 
-CODE_FP_RE = re.compile(r"(?<!\S)код:(?P<fp>[0-9a-f]{12})(?=\s|$)")
-"""Токен отпечатка кода спеки в строке прогона: `код:<12 hex>` стоит перед пометкой переноса и штампом `@sha`."""
+CODE_FP_RE = sdd.EVIDENCE_CODE_RE
 NO_BLOB = "-"
 """Blob файла, которого нет: удалённый файл входит в отпечаток, и его удаление — изменение кода."""
-_BLOB_BATCH = 200                        # путей на один вызов git: длина командной строки Windows ограничена
+_BLOB_BATCH = 200  # путей на один вызов git: длина командной строки Windows ограничена
 
 
 def spec_code_files(spec_id: str, rev: str) -> set[str]:
@@ -255,10 +303,19 @@ def spec_code_files(spec_id: str, rev: str) -> set[str]:
     `code_commits_outside`: трейлер `spec: <id>`, предикат хука `is_docs_or_config` с `exempt_prefixes`, у слияний —
     собственные файлы (`hooks.merge_own_files`), потому что `--name-only` их не печатает."""
     from . import hooks
+
     prefixes = hooks.exempt_prefixes()
-    log = hooks.git("-c", "core.quotepath=off", "log", rev, "--regexp-ignore-case",
-                    f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$",
-                    "--format=%x1e%H%x1f%P", "--name-only", cwd=_rc())
+    log = hooks.git(
+        "-c",
+        "core.quotepath=off",
+        "log",
+        rev,
+        "--regexp-ignore-case",
+        f"--grep=^spec:[[:space:]]*{re.escape(spec_id)}[[:space:]]*$",
+        "--format=%x1e%H%x1f%P",
+        "--name-only",
+        cwd=_rc(),
+    )
     files: set[str] = set()
     for rec in log.split("\x1e"):
         if "\x1f" not in rec:
@@ -274,9 +331,10 @@ def _blobs(paths: list[str], rev: str | None) -> dict[str, str]:
     """Blob каждого пути: в ревизии — из её дерева, в рабочем дереве — содержимое на диске, хешированное так же, как
     `git add` (фильтры и `.gitattributes` пути). Пути нет — `NO_BLOB`."""
     from . import hooks
+
     out = {p: NO_BLOB for p in paths}
     for i in range(0, len(paths), _BLOB_BATCH):
-        chunk = paths[i:i + _BLOB_BATCH]
+        chunk = paths[i : i + _BLOB_BATCH]
         if rev is not None:
             listing = hooks.git("-c", "core.quotepath=off", "ls-tree", "-r", "-z", rev, "--", *chunk, cwd=_rc())
             for entry in listing.split("\0"):
@@ -289,7 +347,14 @@ def _blobs(paths: list[str], rev: str | None) -> dict[str, str]:
         if present:
             shas = hooks.git("hash-object", "--", *present, cwd=_rc()).split()
             if len(shas) != len(present):
-                raise RuntimeError(f"hash-object вернул {len(shas)} хешей на {len(present)} путей")
+                raise RuntimeError(
+                    tr(
+                        "core.taskcmd._blobs.1",
+                        "hash-object вернул {len} хешей на {len_2} путей",
+                        len=len(shas),
+                        len_2=len(present),
+                    )
+                )
             out.update(zip(present, shas, strict=True))
     return out
 
@@ -308,21 +373,30 @@ def code_fingerprint(spec_id: str, rev: str | None = None) -> dict:
     import hashlib
 
     from . import hooks
+
     try:
         files = spec_code_files(spec_id, rev or "HEAD")
         uncommitted: list[str] = []
         if rev is None:
             prefixes = hooks.exempt_prefixes()
             changed = hooks.git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD", cwd=_rc()).splitlines()
-            new = hooks.git("-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard",
-                            cwd=_rc()).splitlines()
-            uncommitted = sorted({f.strip() for f in changed + new
-                                  if f.strip() and not hooks.is_docs_or_config(f.strip(), prefixes)})
+            new = hooks.git(
+                "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", cwd=_rc()
+            ).splitlines()
+            uncommitted = sorted(
+                {f.strip() for f in changed + new if f.strip() and not hooks.is_docs_or_config(f.strip(), prefixes)}
+            )
             files |= set(uncommitted)
         ordered = sorted(files)
         blobs = _blobs(ordered, rev)
     except Exception as exc:
-        return {"error": f"отпечаток кода спеки не снят: {sdd.redact_dsn(exc) or exc.__class__.__name__}"}
+        return {
+            "error": tr(
+                "core.taskcmd.code_fingerprint.1",
+                "отпечаток кода спеки не снят: {value1}",
+                value1=sdd.redact_dsn(exc) or exc.__class__.__name__,
+            )
+        }
     text = "\n".join(f"{p}\0{blobs[p]}" for p in ordered)
     return {"fp": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12], "files": ordered, "uncommitted": uncommitted}
 
@@ -340,18 +414,52 @@ def evidence_transfers(spec_id: str) -> list[dict]:
         if not moved or not latest.get("sha"):
             continue
         token = CODE_FP_RE.search(body)
-        at = code_fingerprint(spec_id, rev=latest["sha"]) if token else {"error": "в строке нет отпечатка кода"}
+        at = (
+            code_fingerprint(spec_id, rev=latest["sha"])
+            if token
+            else {
+                "error": tr(
+                    "core.taskcmd.evidence_transfers.1",
+                    "в строке нет отпечатка кода",
+                )
+            }
+        )
         same = (at["fp"] == token.group("fp")) if token and "fp" in at else None
-        out.append({"suite": suite, "origin": moved.group("sha"), "stamp": latest["sha"], "same": same,
-                    "detail": at.get("error")})
+        out.append(
+            {
+                "suite": suite,
+                "origin": moved.group("sha"),
+                "stamp": latest["sha"],
+                "same": same,
+                "detail": at.get("error"),
+            }
+        )
     return out
 
 
 def transfer_line(t: dict) -> str:
     """Строка о переносе для `sdd dod` и записи gate4: откуда и куда перенесён штамп и что сказала сверка кода."""
-    verdict = ("отпечаток кода тот же" if t["same"] else "отпечаток кода ДРУГОЙ" if t["same"] is False
-               else f"отпечаток кода не сверен: {t['detail']}")
-    return f"прогон {t['suite']} перенесён с @{t['origin']} на @{t['stamp']}, {verdict}"
+    verdict = (
+        tr(
+            "core.taskcmd.transfer_line.1",
+            "отпечаток кода тот же",
+        )
+        if t["same"]
+        else tr(
+            "core.taskcmd.transfer_line.2",
+            "отпечаток кода ДРУГОЙ",
+        )
+        if t["same"] is False
+        else tr("core.taskcmd.transfer_line.3", "отпечаток кода не сверен: {detail}", detail=t["detail"])
+    )
+    return tr(
+        "core.taskcmd.transfer_line.4",
+        "прогон {suite} перенесён с @{origin} на @{stamp}, {verdict}",
+        suite=t["suite"],
+        origin=t["origin"],
+        stamp=t["stamp"],
+        verdict=verdict,
+    )
 
 
 # Строка трейлера `spec: <id>` — тот же ответ, что у `git log --grep=^spec:[[:space:]]*<id>[[:space:]]*$
@@ -365,11 +473,11 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 # Байты, которые `git log --name-only` без `-z` печатает в C-кавычках (`quote.c`, `cq_lookup`): управляющие, `"`,
 # `\` и DEL — всегда, байты от 0x80 — при `core.quotePath` (по умолчанию да). Здесь — короткие формы вида `\t`,
 # остальные байты идут восьмеричной формой `\ooo`.
-_CQ_SHORT = {0x07: "a", 0x08: "b", 0x09: "t", 0x0a: "n", 0x0b: "v", 0x0c: "f", 0x0d: "r", 0x22: '"', 0x5c: "\\"}
+_CQ_SHORT = {0x07: "a", 0x08: "b", 0x09: "t", 0x0A: "n", 0x0B: "v", 0x0C: "f", 0x0D: "r", 0x22: '"', 0x5C: "\\"}
 
 
 def _cq_must_quote(b: int, quote_path: bool) -> bool:
-    return b < 0x20 or b in (0x22, 0x5c, 0x7f) or (b >= 0x80 and quote_path)
+    return b < 0x20 or b in (0x22, 0x5C, 0x7F) or (b >= 0x80 and quote_path)
 
 
 class HistoryIndexError(RuntimeError):
@@ -390,6 +498,7 @@ def merge_heads(cwd: str | None = None) -> list[str]:
     Они входят в набор ссылок графа прогона и в родители его синтетической ревизии слияния: без них граф не
     видел бы вторую сторону слияния, которую видит ревизия `hooks.merge_revision`."""
     from . import hooks
+
     path = hooks.git("rev-parse", "--git-path", "MERGE_HEAD", check=False, cwd=cwd).strip()
     if not path:
         return []
@@ -427,7 +536,7 @@ class HistoryIndex:
     что и без графа; `post_cutover` и `outside_bases` на такой вопрос отвечают None."""
 
     UNANSWERED = object()
-    PORTIONS = (4, 16)          # затем остаток: не больше трёх чтений файлов для ревизии вопроса
+    PORTIONS = (4, 16)  # затем остаток: не больше трёх чтений файлов для ревизии вопроса
     # Предки — по битовому множеству на коммит, и каждое длиной до числа коммитов графа: память растёт квадратом
     # этого числа (≈ n²/7.5 байт: граф на пределе ниже — около 120 МБ). Граф длиннее предела предков не считает.
     ANCESTRY_LIMIT = 30_000
@@ -437,13 +546,24 @@ class HistoryIndex:
     _MORE = object()
     _TIE = object()
 
-    def __init__(self, head: str = "HEAD", *, merge_heads=(), bases=(), boundary: str | None = None,
-                 cwd: str | None = None, population=(), run_shas=None, timeout: float | None = None):
+    def __init__(
+        self,
+        head: str = "HEAD",
+        *,
+        merge_heads=(),
+        bases=(),
+        boundary: str | None = None,
+        cwd: str | None = None,
+        population=(),
+        run_shas=None,
+        timeout: float | None = None,
+    ):
         """`head` — ревизия вопросов о HEAD; `merge_heads`, `bases`, `boundary` — остальной набор ссылок.
         `population` — спеки прогона: порция файлов берётся сразу по всем, у кого есть трейлерные коммиты.
         `run_shas` — все `@sha` прогона (или функция, которая их отдаёт): они разрешаются одним вызовом при
         первом вопросе о любом из них."""
         from . import hooks
+
         self.cwd = _rc() if cwd is None else str(cwd)
         self.timeout = self.TIMEOUT if timeout is None else timeout
         self.broken: HistoryIndexError | None = None
@@ -453,12 +573,20 @@ class HistoryIndex:
         if not sdd.FULL_SHA_RE.fullmatch(head):
             out = self._git("rev-parse", "--verify", f"{head}^{{commit}}").decode("ascii", "replace").strip()
             if not sdd.FULL_SHA_RE.fullmatch(out):
-                raise self._fail(f"rev-parse {head}: ответ не в форме ({out[:60]!r})")
+                raise self._fail(
+                    tr(
+                        "core.taskcmd.__init__.1",
+                        "rev-parse {head}: ответ не в форме ({value2!r})",
+                        head=head,
+                        value2=out[:60],
+                    )
+                )
             head = out
         tips = list(dict.fromkeys(t for t in (head, *self.merge_heads, *bases, boundary) if t))
         # `--no-show-signature`: проверка подписей (`log.showSignature`) печатала бы свой текст между записями.
-        out = self._git("log", "-z", "--no-show-signature", "--format=%H%n%P%n%ct%n%cd%n%B",
-                        "--date=format:%Y-%m-%d", *tips, "--")
+        out = self._git(
+            "log", "-z", "--no-show-signature", "--format=%H%n%P%n%ct%n%cd%n%B", "--date=format:%Y-%m-%d", *tips, "--"
+        )
         self.calls["pass"] += 1
         self.sha: list[str] = []
         self.parents_sha: list[list[str]] = []
@@ -471,7 +599,9 @@ class HistoryIndex:
         for rec in records:
             parts = rec.split("\n", 4)
             if len(parts) < 5 or not sdd.FULL_SHA_RE.fullmatch(parts[0]) or not parts[2].isdigit():
-                raise self._fail(f"проход истории: запись не в форме ({rec[:60]!r})")
+                raise self._fail(
+                    tr("core.taskcmd.__init__.2", "проход истории: запись не в форме ({value1!r})", value1=rec[:60])
+                )
             sha, parents, ct, date, body = parts
             self.sha.append(sha)
             self.parents_sha.append(parents.split())
@@ -480,7 +610,9 @@ class HistoryIndex:
             self.msg.append(body)
         self.pos = {s: i for i, s in enumerate(self.sha)}
         if head not in self.pos:
-            raise self._fail(f"проход истории: нет записи HEAD {head[:12]}")
+            raise self._fail(
+                tr("core.taskcmd.__init__.3", "проход истории: нет записи HEAD {value1}", value1=head[:12])
+            )
         self.head = self.pos[head]
         # Родители вне графа (граница мелкого клона) отбрасываются: git за ними тоже не идёт.
         self.parents = [[self.pos[p] for p in ps if p in self.pos] for ps in self.parents_sha]
@@ -520,22 +652,43 @@ class HistoryIndex:
         import subprocess
 
         from . import hooks
+
         if self.broken is not None:
             raise self.broken
         try:
             if shutil.which("git") is None:
-                raise HistoryIndexError("git не найден в PATH", missing=True)
+                raise HistoryIndexError(tr("core.taskcmd._git.1", "git не найден в PATH"), missing=True)
             try:
-                proc = subprocess.run(["git", *args], input=None if stdin is None else stdin.encode("utf-8"),
-                                      capture_output=True, cwd=self.cwd, timeout=self.timeout,
-                                      env={**os.environ, **hooks.GIT_ENV})
+                proc = subprocess.run(
+                    ["git", *args],
+                    input=None if stdin is None else stdin.encode("utf-8"),
+                    capture_output=True,
+                    cwd=self.cwd,
+                    timeout=self.timeout,
+                    env={**os.environ, **hooks.GIT_ENV},
+                )
             except subprocess.TimeoutExpired as exc:
-                raise HistoryIndexError(f"git {args[0]}: нет ответа за {self.timeout:g} с") from exc
+                raise HistoryIndexError(
+                    tr(
+                        "core.taskcmd._git.2",
+                        "git {value1}: нет ответа за {timeout:g} с",
+                        value1=args[0],
+                        timeout=self.timeout,
+                    )
+                ) from exc
             except OSError as exc:
                 raise HistoryIndexError(f"git {args[0]}: {exc}", missing=isinstance(exc, FileNotFoundError)) from exc
             if proc.returncode not in ok_codes:
                 err = proc.stderr.decode("utf-8", "replace").strip()[:300]
-                raise HistoryIndexError(f"git {args[0]} завершился с кодом {proc.returncode}: {err}")
+                raise HistoryIndexError(
+                    tr(
+                        "core.taskcmd._git.3",
+                        "git {value1} завершился с кодом {returncode}: {err}",
+                        value1=args[0],
+                        returncode=proc.returncode,
+                        err=err,
+                    )
+                )
         except HistoryIndexError as exc:
             self.broken = exc
             raise
@@ -647,11 +800,23 @@ class HistoryIndex:
             if lines and lines[-1] == "":
                 lines.pop()
             if len(lines) != 2 * len(want):
-                raise self._fail(f"cat-file --batch-check: {len(lines)} строк на {2 * len(want)} вопросов")
+                raise self._fail(
+                    tr(
+                        "core.taskcmd.resolve.1",
+                        "cat-file --batch-check: {len} строк на {value2} вопросов",
+                        len=len(lines),
+                        value2=2 * len(want),
+                    )
+                )
             for k, s in enumerate(want):
                 peeled, plain = lines[2 * k].split(), lines[2 * k + 1].split()
-                found = (len(peeled) == 3 and peeled[1] == "commit" and sdd.FULL_SHA_RE.fullmatch(peeled[0])
-                         and len(plain) == 3 and sdd.FULL_SHA_RE.fullmatch(plain[0]))
+                found = (
+                    len(peeled) == 3
+                    and peeled[1] == "commit"
+                    and sdd.FULL_SHA_RE.fullmatch(peeled[0])
+                    and len(plain) == 3
+                    and sdd.FULL_SHA_RE.fullmatch(plain[0])
+                )
                 self._resolved[s] = peeled[0] if found else None
         return self._resolved[sha]
 
@@ -718,8 +883,16 @@ class HistoryIndex:
         want = [i for i in dict.fromkeys(idxs) if i not in self.files]
         if not want:
             return
-        out = self._git("log", "-z", "--no-show-signature", "--no-walk=unsorted", "--stdin", "--name-only",
-                        "--format=/%H", stdin="".join(self.sha[i] + "\n" for i in want))
+        out = self._git(
+            "log",
+            "-z",
+            "--no-show-signature",
+            "--no-walk=unsorted",
+            "--stdin",
+            "--name-only",
+            "--format=/%H",
+            stdin="".join(self.sha[i] + "\n" for i in want),
+        )
         self.calls["files"] += 1
         self.calls["files_named"] += len(want)
         tokens = out.split(b"\0")
@@ -734,21 +907,27 @@ class HistoryIndex:
                 k += 1
                 continue
             if cur is None or (first and not tok.startswith(b"\n")):
-                raise self._fail(f"log --name-only -z: запись не в форме ({tok[:60]!r})")
+                raise self._fail(
+                    tr("core.taskcmd._fetch.1", "log --name-only -z: запись не в форме ({value1!r})", value1=tok[:60])
+                )
             if first:
                 tok, first = tok[1:], False
             got[cur] += self._listed(tok)
         if k != len(want):
-            raise self._fail(f"log --name-only -z: нет записи {self.sha[want[k]][:12]}")
+            raise self._fail(
+                tr("core.taskcmd._fetch.2", "log --name-only -z: нет записи {value1}", value1=self.sha[want[k]][:12])
+            )
         self.files.update(got)
 
     def _is_code(self, i: int) -> bool:
         from . import hooks
+
         return any(not hooks.is_docs_or_config(f, self.prefixes) for f in self.files[i])
 
     def _merge_own_files(self, i: int) -> list[str]:
         """Свои файлы слияния — у общего ответчика `hooks.merge_own_files`; ответ о коммите не меняется за прогон."""
         from . import hooks
+
         if i not in self._merge_files:
             self._merge_files[i] = hooks.merge_own_files(self.sha[i])
             self.calls["merge_files"] += 1
@@ -795,8 +974,9 @@ class HistoryIndex:
         if self._round <= len(self.PORTIONS):
             n = self.PORTIONS[self._round] if self._round < len(self.PORTIONS) else None
             self._round += 1
-            keys = [key] + [k for k in self.population
-                            if k != key and self._decide(self._cands(k, reach)) is self._MORE]
+            keys = [key] + [
+                k for k in self.population if k != key and self._decide(self._cands(k, reach)) is self._MORE
+            ]
         else:
             n, keys = None, [key]
         want: list[int] = []
@@ -806,7 +986,13 @@ class HistoryIndex:
             want = self._take(key, None, reach)
         if not want:
             # файлы всех кандидатов прочитаны, а ответа нет — дефект самого графа, а не сбой git: наружу как есть
-            raise RuntimeError(f"HistoryIndex: у {key} нет коммитов без файлов, а ответа нет")
+            raise RuntimeError(
+                tr(
+                    "core.taskcmd._next_portion.1",
+                    "HistoryIndex: у {key} нет коммитов без файлов, а ответа нет",
+                    key=key,
+                )
+            )
         self._fetch(want)
 
     def _walk(self, node: int) -> dict[int, int]:
@@ -816,6 +1002,7 @@ class HistoryIndex:
         if node in self._walks:
             return self._walks[node]
         import heapq
+
         order: dict[int, int] = {}
         seen = {node}
         heap = [(-self.ct[node], 0, node)]
@@ -868,12 +1055,14 @@ class HistoryIndex:
         второй раз git не задаётся. Ключ — спека и узел ревизии (`HEAD` и её sha — один вопрос)."""
         node = self.node(ref)
         self._remembered[(spec_id.translate(_ASCII_LOWER), ref if node is None else node)] = (
-            dict(answer) if answer is not None else None)
+            dict(answer) if answer is not None else None
+        )
         return answer
 
     def code_commits_outside(self, spec_id: str, run_sha: str, ref: str):
         """Ответ `taskcmd.code_commits_outside` из графа; `UNANSWERED` — вопрос для git (см. класс)."""
         from . import hooks
+
         key = spec_id.translate(_ASCII_LOWER)
         node = self.node(ref)
         if node is None or self.skewed or not self._literal_name(key):
@@ -907,6 +1096,7 @@ def SPEC_TRAILER_RE(spec_id: str):
     """Трейлер `spec: <id>` отдельной строкой — тот же вид, что ищет `git log --grep` выше."""
     return re.compile(rf"^spec:[ \t]*{re.escape(spec_id)}[ \t]*$", re.MULTILINE | re.IGNORECASE)
 
+
 def journal_sync(spec_id: str, ref: str = "HEAD") -> dict:
     """Дописать в specs/<id>/journal.md строки для коммитов спеки (spec_commit_leases), которых там ещё нет
     (дедупликация по `hash`, хронологический порядок); ручные строки не трогаются. Строку собирает
@@ -914,11 +1104,11 @@ def journal_sync(spec_id: str, ref: str = "HEAD") -> dict:
     → {"ok", "spec", "added": n, "hashes": [hash7…], "file"}; спеки нет → {"error"}."""
     d = sdd.SPECS_DIR / spec_id
     if not d.is_dir():
-        return {"error": f"спека specs/{spec_id} не найдена"}
+        return {"error": tr("core.taskcmd.journal_sync.1", "спека specs/{spec_id} не найдена", spec_id=spec_id)}
     commits = spec_commit_leases(spec_id, ref)
     journal = d / "journal.md"
     existed = journal.exists()
-    text = sdd.norm(sdd.read_text(journal)) if existed else JOURNAL_HEADER.format(ref=spec_id)
+    text = sdd.norm(sdd.read_text(journal)) if existed else journal_header().format(ref=spec_id)
     known = {h[:7] for h in JOURNAL_LINE_RE.findall(text)}
     lines: list[str] = []
     for sha in commits["order"]:
@@ -932,14 +1122,20 @@ def journal_sync(spec_id: str, ref: str = "HEAD") -> dict:
         text += "\n".join(lines) + "\n"
     if lines or not existed:
         sdd.write_text(journal, text)
-    return {"ok": True, "spec": spec_id, "added": len(lines), "hashes": [ln.split("`")[1] for ln in lines],
-            "file": journal.relative_to(sdd.REPO).as_posix()}
+    return {
+        "ok": True,
+        "spec": spec_id,
+        "added": len(lines),
+        "hashes": [ln.split("`")[1] for ln in lines],
+        "file": journal.relative_to(sdd.REPO).as_posix(),
+    }
 
 
 def head_sha() -> str:
     """Короткий SHA рабочего дерева — тот же ответчик и для записи строки прогона, и для её правки."""
     try:
         from . import hooks
+
         sha = hooks.git("rev-parse", "--short", "HEAD", check=False, cwd=_rc()).strip().split("\n")[0]
     except Exception:
         return ""
@@ -962,7 +1158,13 @@ def amend_evidence_sha(spec_id: str) -> dict:
     d = sdd.SPECS_DIR / spec_id
     journal = d / "journal.md"
     if not d.is_dir() or not journal.exists():
-        return {"error": f"нет записи о прогоне: specs/{spec_id}/journal.md — сначала sdd task evidence"}
+        return {
+            "error": tr(
+                "core.taskcmd.amend_evidence_sha.1",
+                "нет записи о прогоне: specs/{spec_id}/journal.md — сначала sdd task evidence",
+                spec_id=spec_id,
+            )
+        }
     text = sdd.norm(sdd.read_text(journal))
     lines = text.split("\n")
     # Передаём в common.evidence_records журнал целиком, чтобы разборщик видел границы
@@ -970,23 +1172,59 @@ def amend_evidence_sha(spec_id: str) -> dict:
     # блока кода и оставить саму запись о прогоне без отметки.
     idx = [i for i, _ in sdd.evidence_records(text)]
     if not idx:
-        return {"error": f"нет записи о прогоне в specs/{spec_id}/journal.md — сначала sdd task evidence"}
+        return {
+            "error": tr(
+                "core.taskcmd.amend_evidence_sha.2",
+                "нет записи о прогоне в specs/{spec_id}/journal.md — сначала sdd task evidence",
+                spec_id=spec_id,
+            )
+        }
     i = idx[-1]
     sha = head_sha()
     if not sha:
-        return {"ok": True, "spec": spec_id, "line": lines[i], "amended": False,
-                "note": "git недоступен — @sha не проставлен"}
+        return {
+            "ok": True,
+            "spec": spec_id,
+            "line": lines[i],
+            "amended": False,
+            "note": tr("core.taskcmd.amend_evidence_sha.3", "git недоступен — @sha не проставлен"),
+        }
     old = sdd.EVIDENCE_SHA_RE.search(lines[i])
     if old and old.group("sha") == sha:
-        return {"ok": True, "spec": spec_id, "line": lines[i], "amended": False, "note": "уже актуальна"}
-    hint = f'прогоните заново и запишите строку командой: sdd task evidence {spec_id} "<suite> N/N"'
+        return {
+            "ok": True,
+            "spec": spec_id,
+            "line": lines[i],
+            "amended": False,
+            "note": tr("core.taskcmd.amend_evidence_sha.4", "уже актуальна"),
+        }
+    hint = tr(
+        "core.taskcmd.amend_evidence_sha.5",
+        'прогоните заново и запишите строку командой: sdd task evidence {spec_id} "<suite> N/N"',
+        spec_id=spec_id,
+    )
     token = CODE_FP_RE.search(lines[i])
     if not token:
-        return {"error": f"строка без отпечатка кода: перенос не проверить — {hint}", "kind": "no_fingerprint",
-                "line": lines[i]}
+        return {
+            "error": tr(
+                "core.taskcmd.amend_evidence_sha.6",
+                "строка без отпечатка кода: перенос не проверить — {hint}",
+                hint=hint,
+            ),
+            "kind": "no_fingerprint",
+            "line": lines[i],
+        }
     now_fp = code_fingerprint(spec_id, rev="HEAD")
     if "error" in now_fp:
-        return {"error": f"{now_fp['error']} — перенос не проверен", "kind": "fingerprint_error", "line": lines[i]}
+        return {
+            "error": tr(
+                "core.taskcmd.amend_evidence_sha.7",
+                "{error} — перенос не проверен",
+                error=now_fp["error"],
+            ),
+            "kind": "fingerprint_error",
+            "line": lines[i],
+        }
     if now_fp["fp"] != token.group("fp"):
         outside = ""
         if old:
@@ -995,10 +1233,29 @@ def amend_evidence_sha(spec_id: str) -> dict:
             except Exception:
                 commits = []
             if commits:
-                outside = (f"; кодовые коммиты спеки вне прогона: {', '.join(c['sha'][:7] for c in commits[:5])}"
-                           + (f" и ещё {len(commits) - 5}" if len(commits) > 5 else ""))
-        return {"error": (f"код спеки после прогона изменился (отпечаток строки {token.group('fp')}, HEAD "
-                          f"{now_fp['fp']}) — {hint}{outside}"), "kind": "code_changed", "line": lines[i]}
+                outside = tr(
+                    "core.taskcmd.amend_evidence_sha.8",
+                    "; кодовые коммиты спеки вне прогона: {value1}",
+                    value1=", ".join(c["sha"][:7] for c in commits[:5]),
+                ) + (
+                    tr("core.taskcmd.amend_evidence_sha.9", " и ещё {value1}", value1=len(commits) - 5)
+                    if len(commits) > 5
+                    else ""
+                )
+        return {
+            "error": (
+                tr(
+                    "core.taskcmd.amend_evidence_sha.10",
+                    "код спеки после прогона изменился (отпечаток строки {value1}, HEAD {fp}) — {hint}{outside}",
+                    value1=token.group("fp"),
+                    fp=now_fp["fp"],
+                    hint=hint,
+                    outside=outside,
+                )
+            ),
+            "kind": "code_changed",
+            "line": lines[i],
+        }
     if old:
         # Перештамповка — ПЕРЕНОС, а не подмена. Прежний sha
         # называет дерево, на котором прогон ШЁЛ; без него по журналу уже не восстановить, что
@@ -1007,14 +1264,28 @@ def amend_evidence_sha(spec_id: str) -> dict:
         prev = sdd.EVIDENCE_TRANSFER_RE.search(lines[i])
         origin = prev.group("sha") if prev else old.group("sha")
         line = sdd.EVIDENCE_TRANSFER_RE.sub("", lines[i], count=1)
-        lines[i] = sdd.EVIDENCE_SHA_RE.sub(f"(перенос с @{origin}) @{sha}", line, count=1).rstrip()
+        lines[i] = sdd.EVIDENCE_SHA_RE.sub(
+            doc_text(
+                "core.taskcmd.amend_evidence_sha.11",
+                "(перенос с @{origin}) @{sha}",
+                origin=origin,
+                sha=sha,
+            ),
+            line,
+            count=1,
+        ).rstrip()
     else:
         lines[i] = lines[i].rstrip() + f" @{sha}"
     # Замена на месте — тем же единственным писателем, что и дописывание:
     # прямой `write_text` журнала вне `journal_append`/`journal_sync` — 0, страж головы у перештампованной строки тот же.
     journal_append(spec_id, lines[i], at=i)
-    return {"ok": True, "spec": spec_id, "line": lines[i], "amended": True,
-            "file": journal.relative_to(sdd.REPO).as_posix()}
+    return {
+        "ok": True,
+        "spec": spec_id,
+        "line": lines[i],
+        "amended": True,
+        "file": journal.relative_to(sdd.REPO).as_posix(),
+    }
 
 
 def _journal_who() -> str:
@@ -1026,6 +1297,7 @@ def _journal_who() -> str:
     """
     try:
         from . import hooks
+
         who = hooks.git("config", "user.name", check=False, cwd=_rc()).strip()
     except Exception:
         who = ""
@@ -1033,6 +1305,7 @@ def _journal_who() -> str:
         return who
     try:
         from ..coord.service import agent_name
+
         return agent_name()
     except Exception:
         return "unknown"
@@ -1043,33 +1316,53 @@ def write_evidence(spec_id: str, run: str, who: str | None = None) -> dict:
     `- <ts> | <кто> | evidence | <run> <дата>`. `who` по умолчанию — имя агента
     сессии (`.sdd/agent`), иначе git user.name. Строка нужна для gate4: см. `approve.evidence_problem`."""
     import datetime
+
     run = " ".join((run or "").split())
     if not run:
-        return {"error": "нужен текст прогона, например: e2e 101/101"}
+        return {"error": tr("core.taskcmd.write_evidence.1", "нужен текст прогона, например: e2e 101/101")}
     if not sdd.parse_evidence(f"- 2026-01-01 00:00 | x | evidence | {run} 2026-01-01\n"):
-        return {"error": f"'{run}' не распознаётся как прогон: ожидается <suite> <результат>, "
-                         f"suite ∈ {sdd.suite_set_text()} (например: e2e 101/101)"}   # набор — одно место
+        return {
+            "error": tr(
+                "core.taskcmd.write_evidence.2",
+                "'{run}' не распознаётся как прогон: ожидается <suite> <результат>, suite ∈ {value2} (например: e2e "
+                "101/101)",
+                run=run,
+                value2=sdd.suite_set_text(),
+            )
+        }  # набор — одно место
     who = who or _journal_who()
     now = datetime.datetime.now()
-    sha = head_sha()    # коммит прогона пишет команда, а не агент
+    sha = head_sha()  # коммит прогона пишет команда, а не агент
     # Отпечаток кода спеки по рабочему дереву — тому, что читал прогон, включая незакоммиченное; токен стоит перед
     # штампом, и перенос (`amend_evidence_sha`) и приёмка сверяют с ним код. Не снят — строка без токена и
     # предупреждение: переносить такую строку будет нельзя.
-    fp = code_fingerprint(spec_id) if sha else {"error": "отпечаток кода не снят: git недоступен"}
-    token = f" код:{fp['fp']}" if "fp" in fp else ""
-    try:                                       # голова — одним сборщиком, тело — под стражем позиции
-        line = sdd.journal_record(who, "evidence", f"{run} {now.strftime('%Y-%m-%d')}{token}"
-                                  + (f" @{sha}" if sha else ""), stamp=now.strftime("%Y-%m-%d %H:%M"))
+    fp = (
+        code_fingerprint(spec_id)
+        if sha
+        else {"error": tr("core.taskcmd.write_evidence.3", "отпечаток кода не снят: git недоступен")}
+    )
+    token = doc_text("core.taskcmd.write_evidence.4", " код:{fp}", fp=fp["fp"]) if "fp" in fp else ""
+    try:  # голова — одним сборщиком, тело — под стражем позиции
+        line = sdd.journal_record(
+            who,
+            "evidence",
+            f"{run} {now.strftime('%Y-%m-%d')}{token}" + (f" @{sha}" if sha else ""),
+            stamp=now.strftime("%Y-%m-%d %H:%M"),
+        )
         path = journal_append(spec_id, line)
-    except sdd.JournalLineRefused as exc:     # труба в --who или голова записи в деталях — отказ с причиной
+    except sdd.JournalLineRefused as exc:  # труба в --who или голова записи в деталях — отказ с причиной
         return {"error": str(exc)}
     if path is None:
-        return {"error": f"спека specs/{spec_id} не найдена"}
+        return {"error": tr("core.taskcmd.write_evidence.5", "спека specs/{spec_id} не найдена", spec_id=spec_id)}
     out = {"ok": True, "spec": spec_id, "line": line, "file": path}
     if "fp" in fp:
         out["fingerprint"] = {"fp": fp["fp"], "files": len(fp["files"]), "uncommitted": fp["uncommitted"]}
     else:
-        out["fingerprint_warning"] = f"{fp['error']} — строку без отпечатка перенести будет нельзя"
+        out["fingerprint_warning"] = tr(
+            "core.taskcmd.write_evidence.6",
+            "{error} — строку без отпечатка перенести будет нельзя",
+            error=fp["error"],
+        )
     # Записать красный прогон — законно и нужно; но о последствии автор узнаёт В МОМЕНТ записи, а не на
     # гейте. Поэтому предупреждение, а не отказ: строка уже в журнале.
     warn = _red_run_warning(run)
@@ -1084,6 +1377,7 @@ def _red_run_warning(run: str) -> str | None:
     Числа читаются ТЕМ ЖЕ разбором, что у вердикта приёмки (`sdd.parse_evidence` + `approve._mutation_numbers`),
     а не своей регуляркой: разойдясь, предупреждение обещало бы не то, что потом скажет гейт."""
     from .approve import _mutation_numbers
+
     rows = sdd.parse_evidence(f"- 2026-01-01 00:00 | x | evidence | {run} 2026-01-01\n")
     if not rows:
         return None
@@ -1092,31 +1386,60 @@ def _red_run_warning(run: str) -> str | None:
     if killed is None or total is None:
         return None
     if total == 0 or killed > total:
-        return (f"{suite} {killed}/{total}: числа не сходятся — такую строку приёмка отвергнет всегда, "
-                f"и `accepted-by` её не снимает")
+        return tr(
+            "core.taskcmd._red_run_warning.1",
+            "{suite} {killed}/{total}: числа не сходятся — такую строку приёмка отвергнет всегда, и `accepted-by` её "
+            "не снимает",
+            suite=suite,
+            killed=killed,
+            total=total,
+        )
     if killed < total:
-        return (f"{suite} {killed}/{total}: прогон красный — gate4 и условие `evidence:{suite}` его не "
-                f"примут, пока в строке нет `accepted-by <кто>: <почему>` от третьего (не автор и не "
-                f"гейтующий); зелёный прогон закрывает это сам")
+        return tr(
+            "core.taskcmd._red_run_warning.2",
+            "{suite} {killed}/{total}: прогон красный — gate4 и условие `evidence:{suite}` его не примут, пока в "
+            "строке нет `accepted-by <кто>: <почему>` от третьего (не автор и не гейтующий); зелёный прогон "
+            "закрывает это сам",
+            suite=suite,
+            killed=killed,
+            total=total,
+        )
     return None
 
 
-INCOMPATIBLE_FLAGS = {   # ни одна пара флагов не отбрасывает другой молча — отказ rc 2 до действия
+INCOMPATIBLE_FLAGS = {  # ни одна пара флагов не отбрасывает другой молча — отказ rc 2 до действия
     "integrate": (("emit_only", "dry_run"), ("emit_only", "no_coord"), ("emit_only", "post_merge")),
     "done": (("undo", "check"), ("undo", "force"), ("undo", "ref"), ("check", "force")),
     "evidence": (("amend_sha", "run"), ("amend_sha", "who")),
 }
-FLAG_NAMES = {"emit_only": "--emit-only", "dry_run": "--dry-run", "no_coord": "--no-coord", "post_merge": "--post-merge",
-              "undo": "--undo", "check": "--check", "force": "--force", "ref": "--ref", "amend_sha": "--amend-sha",
-              "run": "текст прогона", "who": "--who"}
+
+
+def _flag_names() -> dict[str, str]:
+    return {
+        "emit_only": "--emit-only",
+        "dry_run": "--dry-run",
+        "no_coord": "--no-coord",
+        "post_merge": "--post-merge",
+        "undo": "--undo",
+        "check": "--check",
+        "force": "--force",
+        "ref": "--ref",
+        "amend_sha": "--amend-sha",
+        "run": tr("core.taskcmd.module.3", "текст прогона"),
+        "who": "--who",
+    }
 
 
 def incompatible_flags(command: str, args) -> list[str]:
     """Пары флагов команды, заданные вместе и несовместимые: одна таблица на `integrate`, `task done`, `task evidence`.
     В каждой такой паре один флаг молча отбрасывался бы (`--post-merge --dry-run` сделал бы коммит и событие; `--undo
     --check` снял бы отметку) — поэтому отказ до любого действия, а не выбор за пользователя."""
-    return [f"{FLAG_NAMES[a]} + {FLAG_NAMES[b]}" for a, b in INCOMPATIBLE_FLAGS[command]
-            if getattr(args, a, None) and getattr(args, b, None)]
+    names = _flag_names()
+    return [
+        f"{names[a]} + {names[b]}"
+        for a, b in INCOMPATIBLE_FLAGS[command]
+        if getattr(args, a, None) and getattr(args, b, None)
+    ]
 
 
 def _trace_evidence_refusal(rule: str) -> None:
@@ -1124,6 +1447,7 @@ def _trace_evidence_refusal(rule: str) -> None:
     вызова писателя: команда у всех трёх одна, и повторять её строкой в каждом отказе значило бы
     завести три места, где её можно разойтись."""
     from . import tracelog
+
     tracelog.write("refusal", "task evidence", rule)
 
 
@@ -1131,8 +1455,14 @@ def run_evidence(args) -> int:
     sdd.setup_stdout()
     bad = incompatible_flags("evidence", args)
     if bad:
-        print(f"[ERROR] флаги несовместимы: {'; '.join(bad)} — --amend-sha переписывает @sha последней строки прогона и "
-              f"не принимает ни текст прогона, ни --who")
+        print(
+            tr(
+                "core.taskcmd.run_evidence.1",
+                "[ERROR] флаги несовместимы: {value1} — --amend-sha переписывает @sha последней строки прогона и не "
+                "принимает ни текст прогона, ни --who",
+                value1="; ".join(bad),
+            )
+        )
         _trace_evidence_refusal("evidence-flags-conflict")
         return 2
     spec_id = args.spec.replace("spec:", "", 1)
@@ -1145,7 +1475,12 @@ def run_evidence(args) -> int:
         print(f"{out.get('file', spec_id)}: {out['line']}" + (f"  ({out['note']})" if out.get("note") else ""))
         return 0
     if not args.run:
-        print("[ERROR] нужен текст прогона, например: e2e 101/101 (или --amend-sha для правки последней строки)")
+        print(
+            tr(
+                "core.taskcmd.run_evidence.2",
+                "[ERROR] нужен текст прогона, например: e2e 101/101 (или --amend-sha для правки последней строки)",
+            )
+        )
         _trace_evidence_refusal("evidence-run-text-required")
         return 1
     out = write_evidence(spec_id, args.run, args.who or None)
@@ -1156,8 +1491,16 @@ def run_evidence(args) -> int:
     fp = out.get("fingerprint")
     if fp:
         extra = f": {', '.join(fp['uncommitted'])}" if fp["uncommitted"] else ""
-        print(f"[info] отпечаток кода спеки код:{fp['fp']} — файлов {fp['files']}, незакоммиченных "
-              f"{len(fp['uncommitted'])}{extra}")
+        print(
+            tr(
+                "core.taskcmd.run_evidence.3",
+                "[info] отпечаток кода спеки код:{fp} — файлов {files}, незакоммиченных {len}{extra}",
+                fp=fp["fp"],
+                files=fp["files"],
+                len=len(fp["uncommitted"]),
+                extra=extra,
+            )
+        )
     if out.get("fingerprint_warning"):
         print(f"[warn] {out['fingerprint_warning']}")
     if out.get("warning"):
@@ -1173,6 +1516,7 @@ def read_cursor(project: str | None = None) -> int | None:
     Координация хранит события, а не позиции клиентов, поэтому курсор живёт в чекауте рядом с `session`/`agent`.
     Чужой проект (сменили SDD_PROJECT) или битый файл → None: читатель начнёт с хвоста."""
     import json
+
     try:
         data = json.loads(CURSOR_FILE.read_text(encoding="utf-8"))
         if data.get("project") != (project or sdd.project_name()):
@@ -1188,6 +1532,7 @@ def write_cursor(cursor: int, project: str | None = None) -> None:
     потерянный курсор означает лишь чтение хвоста на следующем `sdd sync`."""
     import json
     import os as _os
+
     payload = {"project": project or sdd.project_name(), "cursor": int(cursor)}
     try:
         CURSOR_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -1205,9 +1550,15 @@ def release_check(spec_id: str, task_id: str, ref: str = "HEAD") -> dict:
     иначе {"error": "<кратко> — <детали>; --force …", "release_leases": [...], "commit_leases": [...], "hint": "--force"}."""
     target = f"task:{spec_id}#{task_id}"
     spec_target = f"spec:{spec_id}"
-    both = f"{target} и {spec_target}"        # отказ называет ОБЕ проверенные цели: иначе не видно, что искали
+    both = tr(
+        "core.taskcmd.release_check.1",
+        "{target} и {spec_target}",
+        target=target,
+        spec_target=spec_target,
+    )  # отказ называет ОБЕ проверенные цели: иначе не видно, что искали
     try:
         from ..coord.service import CoordService
+
         svc = CoordService.from_env()
         # При аренде уровня спеки событие released(done) относится к `spec:<id>`,
         # при аренде задачи — к `task:<id>#T-NN`. Для сверки подходят обе формы.
@@ -1222,22 +1573,58 @@ def release_check(spec_id: str, task_id: str, ref: str = "HEAD") -> dict:
         if ask_chain is not None:
             chain = {**ask_chain(spec_target), **ask_chain(target)}
     except Exception as exc:
-        return {"error": f"координация недоступна ({sdd.redact_dsn(exc)}) — проверить release(done) нельзя; {HINT}",
-                "release_leases": [], "commit_leases": [], "hint": "--force"}
+        return {
+            "error": tr(
+                "core.taskcmd.release_check.2",
+                "координация недоступна ({value1}) — проверить release(done) нельзя; {HINT}",
+                value1=sdd.redact_dsn(exc),
+                HINT=hint(),
+            ),
+            "release_leases": [],
+            "commit_leases": [],
+            "hint": "--force",
+        }
     if not has and not release_leases:
-        return {"error": f"по {both} нет события released(done)/записи completed — задача не была взята и завершена "
-                         f"через координацию; {HINT}",
-                "release_leases": [], "commit_leases": [], "hint": "--force"}
+        return {
+            "error": tr(
+                "core.taskcmd.release_check.3",
+                "по {both} нет события released(done)/записи completed — задача не была взята и завершена через "
+                "координацию; {HINT}",
+                both=both,
+                HINT=hint(),
+            ),
+            "release_leases": [],
+            "commit_leases": [],
+            "hint": "--force",
+        }
     try:
         commits = spec_commit_leases(spec_id, ref)
     except Exception as exc:
-        return {"error": f"git недоступен ({exc}) — сверить Lease: коммитов с release(done) нельзя; {HINT}",
-                "release_leases": release_leases, "commit_leases": [], "hint": "--force"}
+        return {
+            "error": tr(
+                "core.taskcmd.release_check.4",
+                "git недоступен ({exc}) — сверить Lease: коммитов с release(done) нельзя; {HINT}",
+                exc=exc,
+                HINT=hint(),
+            ),
+            "release_leases": release_leases,
+            "commit_leases": [],
+            "hint": "--force",
+        }
     commit_leases = commits["leases"]
     if not release_leases:
-        return {"error": f"lease-трейлер не найден: по {both} есть запись completed, но событий released(done) нет — "
-                         f"они за горизонтом retention (sdd coord gc --days) или удалены, сверить Lease: невозможно; {HINT}",
-                "release_leases": [], "commit_leases": commit_leases, "hint": "--force"}
+        return {
+            "error": tr(
+                "core.taskcmd.release_check.5",
+                "lease-трейлер не найден: по {both} есть запись completed, но событий released(done) нет — они за "
+                "горизонтом retention (sdd coord gc --days) или удалены, сверить Lease: невозможно; {HINT}",
+                both=both,
+                HINT=hint(),
+            ),
+            "release_leases": [],
+            "commit_leases": commit_leases,
+            "hint": "--force",
+        }
     matched = [x for x in release_leases if x in commit_leases]
     # Цепочка лиз одной цели: работа шла под лизой, лиза истекла, цель взята заново — и
     # `release(done)` новой лизы не сходится с `Lease:` коммитов — без связи задача не отмечалась бы никогда.
@@ -1248,73 +1635,126 @@ def release_check(spec_id: str, task_id: str, ref: str = "HEAD") -> dict:
     confirmed_prev = {prev for lease, prev in chain.items() if lease in release_leases}
     matched_prev = [p for p in commits.get("prev", []) if p in confirmed_prev]
     if not matched and matched_prev:
-        return {"ok": True, "matched": matched_prev, "level": "chain",
-                "verdict": f"подтверждено по цепочке лиз: коммит несёт prev_lease_id {matched_prev[0]}, и "
-                           f"освобождённая лиза по {both} называет его своим предшественником",
-                "release_leases": release_leases, "commit_leases": commit_leases,
-                "commits": commits["commits"]}
+        return {
+            "ok": True,
+            "matched": matched_prev,
+            "level": "chain",
+            "verdict": tr(
+                "core.taskcmd.release_check.6",
+                "подтверждено по цепочке лиз: коммит несёт prev_lease_id {value1}, и освобождённая лиза по "
+                "{both} называет его своим предшественником",
+                value1=matched_prev[0],
+                both=both,
+            ),
+            "release_leases": release_leases,
+            "commit_leases": commit_leases,
+            "commits": commits["commits"],
+        }
     if not matched:
-        return {"error": f"lease-трейлер не найден: ни один из {commits['commits']} коммитов спеки от {ref} не несёт "
-                         f"Lease: из released(done) по {both} — работа шла не под lease'ом ни задачи, ни спеки "
-                         f"(release_leases={release_leases} commit_leases={commit_leases}); {HINT}",
-                "release_leases": release_leases, "commit_leases": commit_leases, "hint": "--force"}
+        return {
+            "error": tr(
+                "core.taskcmd.release_check.7",
+                "lease-трейлер не найден: ни один из {commits} коммитов спеки от {ref} не несёт Lease: из released(done) "
+                "по {both} — работа шла не под lease'ом ни задачи, ни спеки (release_leases={release_leases} "
+                "commit_leases={commit_leases}); {HINT}",
+                commits=commits["commits"],
+                ref=ref,
+                both=both,
+                release_leases=release_leases,
+                commit_leases=commit_leases,
+                HINT=hint(),
+            ),
+            "release_leases": release_leases,
+            "commit_leases": commit_leases,
+            "hint": "--force",
+        }
     # Уровень подтверждения — часть ответа, а не догадка читателя. Лиза задачи старше: она заявлена на
     # `task:<spec>#T-NN`, поэтому её совпадения достаточно — привязка уже в самой лизе.
     task_matched = [x for x in matched if x in task_leases]
     if task_matched:
-        return {"ok": True, "matched": task_matched, "level": "task",
-                "verdict": f"подтверждено по лизе задачи {target}",
-                "release_leases": release_leases, "commit_leases": commit_leases,
-                "commits": commits["commits"]}
+        return {
+            "ok": True,
+            "matched": task_matched,
+            "level": "task",
+            "verdict": tr("core.taskcmd.release_check.8", "подтверждено по лизе задачи {target}", target=target),
+            "release_leases": release_leases,
+            "commit_leases": commit_leases,
+            "commits": commits["commits"],
+        }
     # Спековый уровень: лиза покрывает НЕСКОЛЬКО задач одним UUID, а пул `Lease:` собран по всей спеке.
     # Пересечения «лиза есть в каком-то коммите спеки» мало — оно подтверждает и задачу, у которой нет ни
     # одного своего коммита, то есть одна released(done) закрывала бы все задачи разом.
     # Поэтому требуем коммит, который называет ИМЕННО эту задачу и несёт подтверждающую лизу.
-    own = [sha for sha in commits["order"]
-           if task_id in commits["tasks_by_commit"].get(sha, ())
-           and any(x in matched for x in commits["by_commit"].get(sha, ()))]
+    own = [
+        sha
+        for sha in commits["order"]
+        if task_id in commits["tasks_by_commit"].get(sha, ())
+        and any(x in matched for x in commits["by_commit"].get(sha, ()))
+    ]
     if not own:
         named = sorted({t for sha in commits["order"] for t in commits["tasks_by_commit"].get(sha, ())})
-        return {"error": f"под спековой лизой нет коммита задачи {task_id}: лиза из released(done) по {spec_target} "
-                         f"есть в коммитах спеки, но ни один из них не называет {task_id} — спековая лиза покрывает "
-                         f"несколько задач, поэтому для неё нужен коммит именно этой (задачи, названные коммитами: "
-                         f"{', '.join(named) or 'ни одной'}); {HINT}",
-                "release_leases": release_leases, "commit_leases": commit_leases,
-                "named_tasks": named, "hint": "--force"}
+        return {
+            "error": tr(
+                "core.taskcmd.release_check.9",
+                "под спековой лизой нет коммита задачи {task_id}: лиза из released(done) по {spec_target} есть в "
+                "коммитах спеки, но ни один из них не называет {task_id} — спековая лиза покрывает несколько задач, "
+                "поэтому для неё нужен коммит именно этой (задачи, названные коммитами: {value4}); {HINT}",
+                task_id=task_id,
+                spec_target=spec_target,
+                value4=", ".join(named) or tr("core.taskcmd.none", "ни одной"),
+                HINT=hint(),
+            ),
+            "release_leases": release_leases,
+            "commit_leases": commit_leases,
+            "named_tasks": named,
+            "hint": "--force",
+        }
     spec_matched = [x for x in matched if any(x in commits["by_commit"].get(sha, ()) for sha in own)]
-    return {"ok": True, "matched": spec_matched, "level": "spec",
-            "verdict": f"подтверждено по спековой лизе {spec_target} (коммиты задачи: "
-                       f"{', '.join(sha[:7] for sha in own)})",
-            "release_leases": release_leases, "commit_leases": commit_leases,
-            "task_commits": [sha[:7] for sha in own], "commits": commits["commits"]}
+    return {
+        "ok": True,
+        "matched": spec_matched,
+        "level": "spec",
+        "verdict": tr(
+            "core.taskcmd.release_check.10",
+            "подтверждено по спековой лизе {spec_target} (коммиты задачи: {value2})",
+            spec_target=spec_target,
+            value2=", ".join(sha[:7] for sha in own),
+        ),
+        "release_leases": release_leases,
+        "commit_leases": commit_leases,
+        "task_commits": [sha[:7] for sha in own],
+        "commits": commits["commits"],
+    }
 
 
 def mark(target: str, undo: bool = False, force: bool = False, ref: str = "HEAD", check: bool = False) -> dict:
     if "#" not in target:
-        return {"error": "ожидается <spec-id>#T-NN"}
+        return {"error": tr("core.taskcmd.mark.1", "ожидается <spec-id>#T-NN")}
     spec_id, task_id = target.replace("task:", "", 1).split("#", 1)
     d = sdd.SPECS_DIR / spec_id
     if not d.is_dir():
-        return {"error": f"спека specs/{spec_id} не найдена"}
+        return {"error": tr("core.taskcmd.mark.2", "спека specs/{spec_id} не найдена", spec_id=spec_id)}
     path = d / "tasks.md"
     if not path.exists():
-        return {"error": f"{spec_id}: tasks.md отсутствует (quick-спека?)"}
+        return {"error": tr("core.taskcmd.mark.3", "{spec_id}: tasks.md отсутствует (quick-спека?)", spec_id=spec_id)}
     forced_note = None
     verdict: dict = {}
     if not undo:
-        verdict = release_check(spec_id, task_id, ref)
+        selected = languages()
+        with using(Languages(selected.project, selected.project) if force and not check else selected):
+            verdict = release_check(spec_id, task_id, ref)
         if check:
             warns: list[dict] = []
-            if "error" not in verdict:   # те же warnings[], что в integrate --dry-run
+            if "error" not in verdict:  # те же warnings[], что в integrate --dry-run
                 try:
                     from ..coord.service import CoordService
+
                     svc = CoordService.from_env()
                     done_targets = {c["target"] for c in svc.store.completed(svc.project)}
                     warns = _warnings_for(svc, [f"task:{spec_id}#{task_id}"], done_targets)
                 except Exception:
                     warns = []
-            return {**verdict, "target": f"task:{spec_id}#{task_id}", "ref": ref, "check": True,
-                    "warnings": warns}
+            return {**verdict, "target": f"task:{spec_id}#{task_id}", "ref": ref, "check": True, "warnings": warns}
         if "error" in verdict and not force:
             return verdict
         if "error" in verdict and force:
@@ -1322,9 +1762,16 @@ def mark(target: str, undo: bool = False, force: bool = False, ref: str = "HEAD"
     journal_out: dict = {}
     if not undo:
         try:
-            journal_out = journal_sync(spec_id, ref)      # строки коммитов спеки — в тот же docs-коммит, что [x]
+            journal_out = journal_sync(spec_id, ref)  # строки коммитов спеки — в тот же docs-коммит, что [x]
         except Exception as exc:
-            journal_out = {"warn": f"journal не обновлён ({exc}) — sdd task journal {spec_id}"}
+            journal_out = {
+                "warn": tr(
+                    "core.taskcmd.mark.4",
+                    "journal не обновлён ({exc}) — sdd task journal {spec_id}",
+                    exc=exc,
+                    spec_id=spec_id,
+                )
+            }
     text = sdd.norm(sdd.read_text(path))
     box_from, box_to = ("[x]", "[ ]") if undo else ("[ ]", "[x]")
     pattern = re.compile(rf"^(\s*- )\[{re.escape(box_from[1])}\](\s+{re.escape(task_id)}\s)", re.M)
@@ -1333,8 +1780,26 @@ def mark(target: str, undo: bool = False, force: bool = False, ref: str = "HEAD"
         # два исхода — полем, а не текстом: _finish отличает «уже сделано» от «строки нет»
         already = re.compile(rf"^(\s*- )\[{re.escape(box_to[1])}\](\s+{re.escape(task_id)}\s)", re.M)
         if already.search(text):
-            return {"error": f"{spec_id}#{task_id}: задача уже {'снята' if undo else 'отмечена'} ({box_to})", "reason": "already"}
-        return {"error": f"{spec_id}#{task_id}: строки задачи нет в tasks.md", "reason": "missing"}
+            return {
+                "error": tr(
+                    "core.taskcmd.mark.5",
+                    "{spec_id}#{task_id}: задача уже {value3} ({box_to})",
+                    spec_id=spec_id,
+                    task_id=task_id,
+                    value3=tr("core.taskcmd.undone", "снята") if undo else tr("core.taskcmd.marked", "отмечена"),
+                    box_to=box_to,
+                ),
+                "reason": "already",
+            }
+        return {
+            "error": tr(
+                "core.taskcmd.mark.6",
+                "{spec_id}#{task_id}: строки задачи нет в tasks.md",
+                spec_id=spec_id,
+                task_id=task_id,
+            ),
+            "reason": "missing",
+        }
     # Строка журнала собирается и проверяется ДО отметки: отказ стража после отметки оставил бы [x] без
     # следа в журнале. Обе записи идут через journal_record + journal_append (санитайзер и страж).
     note = None
@@ -1346,43 +1811,90 @@ def mark(target: str, undo: bool = False, force: bool = False, ref: str = "HEAD"
             # читатель потом увидит, что задача закрыта не лизой задачи, а спековой, и каким коммитом.
             # Одна строка на отметку, а не на коммит: строки коммитов пишет journal_sync.
             where = ", ".join(verdict.get("task_commits", [])) or "—"
-            note = sdd.journal_record(_journal_who(), "process",
-                                      f"task done {task_id}: подтверждено по спековой лизе spec:{spec_id}, "
-                                      f"коммиты задачи: {where}")
+            note = sdd.journal_record(
+                _journal_who(),
+                "process",
+                doc_text(
+                    "core.taskcmd.mark.7",
+                    "task done {task_id}: подтверждено по спековой лизе spec:{spec_id}, коммиты задачи: {where}",
+                    task_id=task_id,
+                    spec_id=spec_id,
+                    where=where,
+                ),
+            )
         if note is not None:
             journal_line_checked(note)
     except sdd.JournalLineRefused as exc:
-        return {"error": f"{spec_id}#{task_id}: отметка не поставлена — {exc}", "reason": "journal_refused"}
+        return {
+            "error": tr(
+                "core.taskcmd.mark.8",
+                "{spec_id}#{task_id}: отметка не поставлена — {exc}",
+                spec_id=spec_id,
+                task_id=task_id,
+                exc=exc,
+            ),
+            "reason": "journal_refused",
+        }
     sdd.write_text(path, new)
     if note is not None:
         journal_append(spec_id, note)
-    return {"ok": True, "target": f"task:{spec_id}#{task_id}", "marked": box_to, "forced": bool(forced_note),
-            "matched": verdict.get("matched", []), "journal": journal_out.get("added", 0),
-            # уровень подтверждения доходит до вызывающего: иначе `ok` от спековой лизы неотличим от лизы задачи
-            **({"level": verdict["level"], "verdict": verdict["verdict"]} if "level" in verdict else {}),
-            **({"journal_warn": journal_out["warn"]} if "warn" in journal_out else {}),
-            "file": path.relative_to(sdd.REPO).as_posix(),
-            "next": "commit: tasks: <T-NN> done + journal.md (docs-only)" if not undo else "commit: tasks: <T-NN> undo (docs-only)"}
+    return {
+        "ok": True,
+        "target": f"task:{spec_id}#{task_id}",
+        "marked": box_to,
+        "forced": bool(forced_note),
+        "matched": verdict.get("matched", []),
+        "journal": journal_out.get("added", 0),
+        # уровень подтверждения доходит до вызывающего: иначе `ok` от спековой лизы неотличим от лизы задачи
+        **({"level": verdict["level"], "verdict": verdict["verdict"]} if "level" in verdict else {}),
+        **({"journal_warn": journal_out["warn"]} if "warn" in journal_out else {}),
+        "file": path.relative_to(sdd.REPO).as_posix(),
+        "next": "commit: tasks: <T-NN> done + journal.md (docs-only)"
+        if not undo
+        else "commit: tasks: <T-NN> undo (docs-only)",
+    }
 
 
 def run(args) -> int:
     sdd.setup_stdout()
     bad = incompatible_flags("done", args)
     if bad:
-        print(f"[ERROR] флаги несовместимы: {'; '.join(bad)} — --undo снимает отметку без сверки, --check только проверяет")
+        print(
+            tr(
+                "core.taskcmd.run.1",
+                "[ERROR] флаги несовместимы: {value1} — --undo снимает отметку без сверки, --check только проверяет",
+                value1="; ".join(bad),
+            )
+        )
         return 2
     out = mark(args.target, args.undo, args.force, args.ref or "HEAD", args.check)
     if "error" in out:
         print(f"[ERROR] {out['error']}")
         if "release_leases" in out:
             print(f"  release(done) lease_ids: {out['release_leases']}")
-            print(f"  Lease: в коммитах спеки:  {out['commit_leases']}")
+            print(
+                tr(
+                    "core.taskcmd.run.2",
+                    "  Lease: в коммитах спеки:  {commit_leases}",
+                    commit_leases=out["commit_leases"],
+                )
+            )
         return 1
     if out.get("check"):
-        print(f"OK {out['target']}: коммит спеки от {out['ref']} несёт Lease: {out['matched']} "
-              f"(коммитов спеки: {out['commits']}, release(done): {out['release_leases']})")
+        print(
+            tr(
+                "core.taskcmd.run.3",
+                "OK {target}: коммит спеки от {ref} несёт Lease: {matched} (коммитов спеки: {commits}, release(done): "
+                "{release_leases})",
+                target=out["target"],
+                ref=out["ref"],
+                matched=out["matched"],
+                commits=out["commits"],
+                release_leases=out["release_leases"],
+            )
+        )
         if out.get("verdict"):
-            print(f"  {out['verdict']}")          # уровень виден и в --check, а не только во внутреннем словаре
+            print(f"  {out['verdict']}")  # уровень виден и в --check, а не только во внутреннем словаре
         for w in out.get("warnings", []):
             print(f"[warn] {w['kind']}: {w['target']} — {w['detail']}", file=sys.stderr)
         return 0
@@ -1390,7 +1902,7 @@ def run(args) -> int:
     journal = f", journal += {out['journal']}" if out.get("journal") else ""
     print(f"{out['file']}: {out['target']} → {out['marked']}{lease}{journal}  ({out['next']})")
     if out.get("verdict"):
-        print(f"  {out['verdict']}")              # человек видит УРОВЕНЬ, а не только первый UUID из matched
+        print(f"  {out['verdict']}")  # человек видит УРОВЕНЬ, а не только первый UUID из matched
     if out.get("journal_warn"):
         print(f"[warn] {out['journal_warn']}")
     return 0
@@ -1402,60 +1914,174 @@ def run_journal(args) -> int:
     if "error" in out:
         print(f"[ERROR] {out['error']}")
         return 1
-    print(f"{out['file']}: += {out['added']} {out['hashes']}  (docs-only коммит интегратора)")
+    print(
+        tr(
+            "core.taskcmd.run_journal.1",
+            "{file}: += {added} {hashes}  (docs-only коммит интегратора)",
+            file=out["file"],
+            added=out["added"],
+            hashes=out["hashes"],
+        )
+    )
     return 0
 
 
 def register(sub) -> None:
-    p = sub.add_parser("task", help="задачи: done <spec-id>#T-NN [--undo|--force|--check] [--ref REF] — отметка [x] на main (интегратор); "
-                                    "journal <spec-id> — дозапись journal.md строками коммитов спеки")
+    p = sub.add_parser(
+        "task",
+        help=tr(
+            "core.taskcmd.register.1",
+            "задачи: done <spec-id>#T-NN [--undo|--force|--check] [--ref REF] — отметка [x] на main (интегратор); "
+            "journal <spec-id> — дозапись journal.md строками коммитов спеки",
+        ),
+    )
     s = p.add_subparsers(dest="task_cmd", required=True)
     j = s.add_parser("journal")
     j.add_argument("spec", help="<spec-id>")
-    j.add_argument("--ref", default="HEAD", help="откуда искать коммиты спеки (по умолчанию HEAD)")
+    j.add_argument(
+        "--ref", default="HEAD", help=tr("core.taskcmd.register.2", "откуда искать коммиты спеки (по умолчанию HEAD)")
+    )
     j.set_defaults(func=run_journal)
     e = s.add_parser("evidence")
     e.add_argument("spec", help="<spec-id>")
-    e.add_argument("run", nargs="?", default="",
-                   help="'<suite> <результат> [детали]', например: \"e2e 101/101 (T-03)\"")
-    e.add_argument("--who", default="", help="кто прогонял (по умолчанию — агент сессии / git user.name)")
-    e.add_argument("--amend-sha", action="store_true",
-                   help="переписать @sha ПОСЛЕДНЕЙ строки прогона на текущий HEAD (после последнего коммита кода)")
+    e.add_argument(
+        "run",
+        nargs="?",
+        default="",
+        help=tr("core.taskcmd.register.3", "'<suite> <результат> [детали]', например: \"e2e 101/101 (T-03)\""),
+    )
+    e.add_argument(
+        "--who",
+        default="",
+        help=tr("core.taskcmd.register.4", "кто прогонял (по умолчанию — агент сессии / git user.name)"),
+    )
+    e.add_argument(
+        "--amend-sha",
+        action="store_true",
+        help=tr(
+            "core.taskcmd.register.5",
+            "переписать @sha ПОСЛЕДНЕЙ строки прогона на текущий HEAD (после последнего коммита кода)",
+        ),
+    )
     e.set_defaults(func=run_evidence)
     d = s.add_parser("done")
-    d.add_argument("target", help="<spec-id>#T-NN (или task:<spec-id>#T-NN)")
-    d.add_argument("--undo", action="store_true", help="снять отметку (без проверки)")
-    d.add_argument("--force", action="store_true", help="без сверки Lease: с release(done); пометка в journal.md")
-    d.add_argument("--check", action="store_true", help="только проверка (tasks.md не меняется)")
-    d.add_argument("--ref", default=None, help="откуда искать коммиты спеки (по умолчанию HEAD = main интегратора); "
-                                                "default None — чтобы явный --ref отличался от умолчания (пара с --undo)")
+    d.add_argument("target", help=tr("core.taskcmd.register.6", "<spec-id>#T-NN (или task:<spec-id>#T-NN)"))
+    d.add_argument("--undo", action="store_true", help=tr("core.taskcmd.register.7", "снять отметку (без проверки)"))
+    d.add_argument(
+        "--force",
+        action="store_true",
+        help=tr("core.taskcmd.register.8", "без сверки Lease: с release(done); пометка в journal.md"),
+    )
+    d.add_argument(
+        "--check", action="store_true", help=tr("core.taskcmd.register.9", "только проверка (tasks.md не меняется)")
+    )
+    d.add_argument(
+        "--ref",
+        default=None,
+        help=tr(
+            "core.taskcmd.register.10",
+            "откуда искать коммиты спеки (по умолчанию HEAD = main интегратора); default None — чтобы явный --ref "
+            "отличался от умолчания (пара с --undo)",
+        ),
+    )
     d.set_defaults(func=run)
-    i = sub.add_parser("integrate", help="интегратор: merge <branch> в main → validate --fix → task done по сверке Lease: → "
-                                         "один docs-коммит → событие merged")
-    i.add_argument("branch", nargs="?", help="ветка задачи, например spec/<id>/T-NN (с --post-merge — необязательна: берётся из merge-коммита)")
-    i.add_argument("--post-merge", metavar="SHA", help="пост-merge половина по уже сделанному merge (джоб CI после кнопки Merge): "
-                                                        "task done по Lease:, журнал, docs-коммит, merged — rc 2, если SHA не merge-коммит")
-    i.add_argument("--dry-run", action="store_true", help="без merge: коммиты, lease'ы, цели, checks и warnings")
-    i.add_argument("--no-coord", action="store_true", help="без координации: merge + validate --fix + коммит, без task done/события")
-    i.add_argument("--emit-only", action="store_true", help="только опубликовать потерянное событие merged уже смерженной ветки (pending-файл, иначе реконструкция из git)")
+    i = sub.add_parser(
+        "integrate",
+        help=tr(
+            "core.taskcmd.register.11",
+            "интегратор: merge <branch> в main → validate --fix → task done по сверке Lease: → один docs-коммит → "
+            "событие merged",
+        ),
+    )
+    i.add_argument(
+        "branch",
+        nargs="?",
+        help=tr(
+            "core.taskcmd.register.12",
+            "ветка задачи, например spec/<id>/T-NN (с --post-merge — необязательна: берётся из merge-коммита)",
+        ),
+    )
+    i.add_argument(
+        "--post-merge",
+        metavar="SHA",
+        help=tr(
+            "core.taskcmd.register.13",
+            "пост-merge половина по уже сделанному merge (джоб CI после кнопки Merge): task done по Lease:, журнал, "
+            "docs-коммит, merged — rc 2, если SHA не merge-коммит",
+        ),
+    )
+    i.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=tr("core.taskcmd.register.14", "без merge: коммиты, lease'ы, цели, checks и warnings"),
+    )
+    i.add_argument(
+        "--no-coord",
+        action="store_true",
+        help=tr(
+            "core.taskcmd.register.15",
+            "без координации: merge + validate --fix + коммит, без task done/события",
+        ),
+    )
+    i.add_argument(
+        "--emit-only",
+        action="store_true",
+        help=tr(
+            "core.taskcmd.register.16",
+            "только опубликовать потерянное событие merged уже смерженной ветки (pending-файл, иначе реконструкция из "
+            "git)",
+        ),
+    )
     i.set_defaults(func=run_integrate)
-    y = sub.add_parser("sync", help="агент: git fetch + git merge --ff-only <remote>/<default> (кончик сервера, "
-                                    "тот же, что у integrate) + события changes() с сохранённого курсора "
-                                    "(rc 3 — требуется действие)")
-    y.add_argument("--limit", type=int, default=50,
-                   help="размер СТРАНИЦЫ (и хвост при первом запуске); лента дочитывается несколькими "
-                        "страницами, а выше потолка сервера значение зажимается — читать больше оно не заставит")
-    y.add_argument("--no-merge", action="store_true", help="только события: ни fetch, ни merge")
-    y.add_argument("--cursor", type=int, default=None, help="читать с этого курсора (перезаписывает .sdd/cursor)")
+    y = sub.add_parser(
+        "sync",
+        help=tr(
+            "core.taskcmd.register.17",
+            "агент: git fetch + git merge --ff-only <remote>/<default> (кончик сервера, тот же, что у integrate) + "
+            "события changes() с сохранённого курсора (rc 3 — требуется действие)",
+        ),
+    )
+    y.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help=tr(
+            "core.taskcmd.register.18",
+            "размер СТРАНИЦЫ (и хвост при первом запуске); лента дочитывается несколькими страницами, а "
+            "выше потолка сервера значение зажимается — читать больше оно не заставит",
+        ),
+    )
+    y.add_argument(
+        "--no-merge", action="store_true", help=tr("core.taskcmd.register.19", "только события: ни fetch, ни merge")
+    )
+    y.add_argument(
+        "--cursor",
+        type=int,
+        default=None,
+        help=tr("core.taskcmd.register.20", "читать с этого курсора (перезаписывает .sdd/cursor)"),
+    )
     y.set_defaults(func=run_sync)
-    dd = sub.add_parser("dod", help="состояние приёмки спеки: пункты DONE, их условия и состояния "
-                                    "(rc 1 — приёмке что-то мешает)")
+    dd = sub.add_parser(
+        "dod",
+        help=tr(
+            "core.taskcmd.register.21",
+            "состояние приёмки спеки: пункты DONE, их условия и состояния (rc 1 — приёмке что-то мешает)",
+        ),
+    )
     dd.add_argument("spec", help="<spec-id>")
-    dd.add_argument("--json", action="store_true", help="явно: stdout и так один JSON, строки для человека — в stderr")
+    dd.add_argument(
+        "--json",
+        action="store_true",
+        help=tr(
+            "core.taskcmd.register.22",
+            "явно: stdout и так один JSON, строки для человека — в stderr",
+        ),
+    )
     dd.set_defaults(func=run_dod)
 
 
 # ------------------------------------------------------------------ sdd dod
+
 
 def dod(spec_id: str) -> dict:
     """`sdd dod <spec-id>` — состояние приёмки спеки как данные.
@@ -1476,19 +2102,25 @@ def dod(spec_id: str) -> dict:
     нумерация, `###`, пустая секция) выглядели бы как «правила нет» — чем хуже разобран документ, тем
     спокойнее был бы ответ. «Заголовок есть, пунктов ноль» — `empty_section`, `ok: false`."""
     from . import validate
+
     spec_dir = sdd.SPECS_DIR / spec_id
     if not spec_dir.is_dir():
-        return {"error": f"спека specs/{spec_id} не найдена"}
+        return {"error": tr("core.taskcmd.dod.1", "спека specs/{spec_id} не найдена", spec_id=spec_id)}
     items = validate.dod_items(spec_dir)
     problems = validate.dod_problems(spec_dir)
     # applicable — по заголовку, не по числу разобранных пунктов: «правила нет» и «правило есть, и я его
     # не прочитал» — разные ответы
-    return {"spec": spec_id, "applicable": sdd.dod_section(spec_dir), "items": items,
-            "unchecked": problems["unchecked"], "failed": problems["failed"], "unknown": problems["unknown"],
-            "empty_section": problems["empty_section"],
-            "transfers": [transfer_line(t) for t in evidence_transfers(spec_id)],
-            "ok": not (problems["unchecked"] or problems["failed"] or problems["unknown"]
-                       or problems["empty_section"])}
+    return {
+        "spec": spec_id,
+        "applicable": sdd.dod_section(spec_dir),
+        "items": items,
+        "unchecked": problems["unchecked"],
+        "failed": problems["failed"],
+        "unknown": problems["unknown"],
+        "empty_section": problems["empty_section"],
+        "transfers": [transfer_line(t) for t in evidence_transfers(spec_id)],
+        "ok": not (problems["unchecked"] or problems["failed"] or problems["unknown"] or problems["empty_section"]),
+    }
 
 
 def run_dod(args) -> int:
@@ -1496,6 +2128,7 @@ def run_dod(args) -> int:
     читают и глазами, и командой. `--json` ничего не меняет и оставлен для явности вызова из скриптов.
     rc 0 — приёмке ничто не мешает; 1 — есть неотмеченные пункты, `failed` или неизвестный тип условия."""
     import json
+
     sdd.setup_stdout()
     out = dod(args.spec)
     print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -1511,26 +2144,52 @@ def run_dod(args) -> int:
         print(f"[ERROR] {bad}", file=sys.stderr)
     for moved in out.get("transfers", []):
         print(f"[info] {moved}", file=sys.stderr)
-    if not out["applicable"]:   # пустой ответ обязан объяснять себя — и только когда заголовка действительно нет
+    if not out["applicable"]:  # пустой ответ обязан объяснять себя — и только когда заголовка действительно нет
         info = sdd.parse_spec_id(out["spec"]) or {}
-        print(f"[info] {out['spec']}: правило DoD не применяется — у класса `{info.get('type', '?')}` "
-              f"секции DONE нет по шаблону; критерии приёмки класса — в specs/definition-of-done.md",
-              file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd.run_dod.1",
+                "[info] {spec}: правило DoD не применяется — у класса `{value2}` секции DONE нет по шаблону; критерии "
+                "приёмки класса — в specs/definition-of-done.md",
+                spec=out["spec"],
+                value2=info.get("type", "?"),
+            ),
+            file=sys.stderr,
+        )
         return 0
-    if out["empty_section"]:    # заголовок есть, пунктов ноль: «правило есть, и я его не прочитал»
+    if out["empty_section"]:  # заголовок есть, пунктов ноль: «правило есть, и я его не прочитал»
         print(f"[warn] {out['spec']}: {out['empty_section'][0]}", file=sys.stderr)
         return 1
     if out["ok"]:
-        print(f"[info] {out['spec']}: DoD сходится ({len(out['items'])} пунктов)", file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd.run_dod.2",
+                "[info] {spec}: DoD сходится ({len} пунктов)",
+                spec=out["spec"],
+                len=len(out["items"]),
+            ),
+            file=sys.stderr,
+        )
         return 0
     if out["unchecked"]:
-        print(f"[warn] не отмечено пунктов: {len(out['unchecked'])}", file=sys.stderr)
+        print(
+            tr("core.taskcmd.run_dod.3", "[warn] не отмечено пунктов: {len}", len=len(out["unchecked"])),
+            file=sys.stderr,
+        )
     if out["failed"]:
-        print(f"[warn] условие не выполнено: {len(out['failed'])} — отметка не заменяет проверку", file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd.run_dod.4",
+                "[warn] условие не выполнено: {len} — отметка не заменяет проверку",
+                len=len(out["failed"]),
+            ),
+            file=sys.stderr,
+        )
     return 1
 
 
 # ------------------------------------------------------------------ sdd sync
+
 
 def my_targets(svc) -> dict:
     """Мои цели — три источника, у каждого holder-scope:
@@ -1546,8 +2205,7 @@ def my_targets(svc) -> dict:
     `active` — {target: holder} всех живых lease'ов проекта (для `lost_targets`, чтобы `sync` не звал
     пишущий `list()`). `chain_ready` источником не служит: он даёт те же спеки, что и мои
     `completed`, но только через пишущий `ready()`."""
-    out = {"held": set(), "completed": set(), "resources": set(), "specs": set(), "active": {},
-           "me": git_user()}
+    out = {"held": set(), "completed": set(), "resources": set(), "specs": set(), "active": {}, "me": git_user()}
     try:
         state = svc.read_state()
         leases = state.get("leases", [])
@@ -1556,10 +2214,9 @@ def my_targets(svc) -> dict:
             if x["holder"] == svc.holder:
                 out["held"].add(x["target"])
                 out["resources"] |= set(x.get("resources") or [])
-        out["completed"] = {tgt for tgt, holder in (state.get("completed_by") or {}).items()
-                            if holder == svc.holder}
+        out["completed"] = {tgt for tgt, holder in (state.get("completed_by") or {}).items() if holder == svc.holder}
     except Exception:
-        try:                     # координация старой версии: без read_state остаются активные lease'ы
+        try:  # координация старой версии: без read_state остаются активные lease'ы
             out["held"] = {x["target"] for x in svc.list(holder=svc.holder)}
         except Exception:
             pass
@@ -1570,8 +2227,9 @@ def my_targets(svc) -> dict:
     return out
 
 
-def classify_events(events: list[dict], mine: dict, page: dict | None = None, cursor: int | None = None,
-                    ref: str | None = None) -> list[dict]:
+def classify_events(
+    events: list[dict], mine: dict, page: dict | None = None, cursor: int | None = None, ref: str | None = None
+) -> list[dict]:
     """`warnings[] {target, kind, detail}`: `merged_mine` — событие `merged` называет
     мою спеку/цель, совет rebase называет `ref` — ref того же ответа `default_tip()`, что у git-стадии `sync`
     (иначе `diverged` и `merged_mine` одного ответа советовали бы два разных ref). Без ref не подсказываем команду.
@@ -1590,8 +2248,9 @@ def classify_events(events: list[dict], mine: dict, page: dict | None = None, cu
     seen_status: set[tuple[str, str]] = set()
     resync = (page or {}).get("resync")
     if resync:
-        warnings.append({"target": f"cursor:{cursor}" if cursor is not None else "cursor",
-                         "kind": "resync", "detail": str(resync)})
+        warnings.append(
+            {"target": f"cursor:{cursor}" if cursor is not None else "cursor", "kind": "resync", "detail": str(resync)}
+        )
     for e in events:
         kind, target, payload = e.get("kind"), e.get("target") or "", e.get("payload") or {}
         if kind == "merged":
@@ -1600,27 +2259,79 @@ def classify_events(events: list[dict], mine: dict, page: dict | None = None, cu
             specs = {t.split(":", 1)[1].split("#", 1)[0] for t in payload.get("targets", []) if ":" in t}
             if targets or (specs & mine["specs"]):
                 named = ", ".join(targets) or ", ".join(sorted(specs & mine["specs"]))
-                onto = f"{ref} (git rebase {ref})" if ref else "кончик default-ветки"
-                warnings.append({"target": target, "kind": "merged_mine",
-                                 "detail": f"{payload.get('branch', target)} влита: {named} — ветку следующей задачи "
-                                           f"перебазируйте на {onto}"})
+                onto = (
+                    f"{ref} (git rebase {ref})" if ref else tr("core.taskcmd.classify_events.1", "кончик default-ветки")
+                )
+                warnings.append(
+                    {
+                        "target": target,
+                        "kind": "merged_mine",
+                        "detail": tr(
+                            "core.taskcmd.classify_events.2",
+                            "{value1} влита: {named} — ветку следующей задачи перебазируйте на {onto}",
+                            value1=payload.get("branch", target),
+                            named=named,
+                            onto=onto,
+                        ),
+                    }
+                )
         elif kind == "spec_status":
             spec_id = target.split(":", 1)[1] if target.startswith("spec:") else ""
             status = str(payload.get("status") or "")
             if spec_id in mine["specs"] and (spec_id, status) not in seen_status:
-                seen_status.add((spec_id, status))        # approve пишет статус и в спеку, и в документ плана
-                what = {"approved": "принята — можно брать задачи (ready)",
-                        "in-review": "возвращена на доработку — правьте документ, гейт ставится заново",
-                        "done": "закрыта", "dropped": "снята"}.get(status, f"статус: {status}")
-                warnings.append({"target": target, "kind": "spec_status_mine",
-                                 "detail": f"ваша спека {spec_id} {what} ({payload.get('by') or 'ревьюер'})"})
+                seen_status.add((spec_id, status))  # approve пишет статус и в спеку, и в документ плана
+                what = {
+                    "approved": tr("core.taskcmd.classify_events.3", "принята — можно брать задачи (ready)"),
+                    "in-review": tr(
+                        "core.taskcmd.classify_events.4",
+                        "возвращена на доработку — правьте документ, гейт ставится заново",
+                    ),
+                    "done": tr(
+                        "core.taskcmd.classify_events.5",
+                        "закрыта",
+                    ),
+                    "dropped": tr(
+                        "core.taskcmd.classify_events.6",
+                        "снята",
+                    ),
+                }.get(
+                    status,
+                    tr(
+                        "core.taskcmd.classify_events.7",
+                        "статус: {status}",
+                        status=status,
+                    ),
+                )
+                warnings.append(
+                    {
+                        "target": target,
+                        "kind": "spec_status_mine",
+                        "detail": tr(
+                            "core.taskcmd.classify_events.8",
+                            "ваша спека {spec_id} {what} ({value3})",
+                            spec_id=spec_id,
+                            what=what,
+                            value3=payload.get("by") or tr("core.taskcmd.reviewer", "ревьюер"),
+                        ),
+                    }
+                )
         elif kind in ("decision", "resource_changed"):
             touched = set(payload.get("resources", [])) | ({target} if target.count(":") == 1 else set())
             overlap = sorted(touched & mine["resources"])
             if overlap:
-                warnings.append({"target": target, "kind": "decision_overlap",
-                                 "detail": f"{kind} задевает ваши ресурсы ({', '.join(overlap)}): прочитайте ADR и "
-                                           f"при необходимости поправьте план"})
+                warnings.append(
+                    {
+                        "target": target,
+                        "kind": "decision_overlap",
+                        "detail": tr(
+                            "core.taskcmd.classify_events.9",
+                            "{kind} задевает ваши ресурсы ({value2}): прочитайте ADR и при необходимости "
+                            "поправьте план",
+                            kind=kind,
+                            value2=", ".join(overlap),
+                        ),
+                    }
+                )
     return warnings
 
 
@@ -1630,6 +2341,7 @@ def open_remark_signals(state: dict, me: str) -> list[dict]:
     со сдвигом курсора: доставка «не более одного раза» у канала, обещанного состоянием.
     `state` — ответ `remarks()`; пустое `me` — тишина: адресность без адресата не проверить."""
     from .approve import same_person
+
     if not me:
         return []
     out: list[dict] = []
@@ -1639,9 +2351,21 @@ def open_remark_signals(state: dict, me: str) -> list[dict]:
         rid = r.get("id", "")
         where = f"{r.get('doc', '?')}{' ' + r['req'] if r.get('req') else ''}"
         first = str(r.get("text") or "").splitlines()[0][:90]
-        out.append({"target": f"spec:{r.get('spec', '')}", "kind": "remark_open",
-                    "detail": f"замечание {rid} к {where} от {r.get('by', 'ревьюера')}: {first} — "
-                              f"решите: sdd remark resolve {rid} --accepted|--rejected --why '…'"})
+        out.append(
+            {
+                "target": f"spec:{r.get('spec', '')}",
+                "kind": "remark_open",
+                "detail": tr(
+                    "core.taskcmd.open_remark_signals.1",
+                    "замечание {rid} к {where} от {value3}: {first} — решите: sdd remark resolve {rid} "
+                    "--accepted|--rejected --why '…'",
+                    rid=rid,
+                    where=where,
+                    value3=r.get("by", tr("core.taskcmd.reviewer_by", "ревьюера")),
+                    first=first,
+                ),
+            }
+        )
     return out
 
 
@@ -1659,13 +2383,29 @@ def lost_targets(active: dict, mine: dict, known: set[str] | None = None, holder
     for target in sorted(expected):
         who = active.get(target)
         if who is None:
-            out.append({"target": target, "kind": "lease_lost",
-                        "detail": "остановитесь: цель больше не за вами (истёк TTL) — claim заново, "
-                                  "следующий коммит несёт новый Lease:"})
+            out.append(
+                {
+                    "target": target,
+                    "kind": "lease_lost",
+                    "detail": tr(
+                        "core.taskcmd.lost_targets.1",
+                        "остановитесь: цель больше не за вами (истёк TTL) — claim заново, следующий коммит несёт "
+                        "новый Lease:",
+                    ),
+                }
+            )
         elif holder is not None and who != holder:
-            out.append({"target": target, "kind": "lease_lost",
-                        "detail": f"остановитесь: цель держит другой holder ({who.split('/')[-1]}) — "
-                                  f"согласуйте или возьмите следующую задачу"})
+            out.append(
+                {
+                    "target": target,
+                    "kind": "lease_lost",
+                    "detail": tr(
+                        "core.taskcmd.lost_targets.2",
+                        "остановитесь: цель держит другой holder ({value1}) — согласуйте или возьмите следующую задачу",
+                        value1=who.split("/")[-1],
+                    ),
+                }
+            )
     return out
 
 
@@ -1676,24 +2416,35 @@ def rebase_hint(mine: dict, tip: dict | None = None) -> str | None:
     От локальной default-ветки считать нельзя: в отдельном клоне её не двигает ни одна команда, и влитая на
     сервере ветка числилась бы невлитой."""
     from . import hooks
+
     if not mine["specs"]:
         return None
     try:
         answer = tip if tip is not None else default_tip(fetch=False)
         main_name = answer["ref"]
-        rows = hooks.git("branch", "--no-merged", answer["tip"], "--format=%(refname:short)", check=False,
-                         cwd=_rc())
+        rows = hooks.git("branch", "--no-merged", answer["tip"], "--format=%(refname:short)", check=False, cwd=_rc())
     except Exception:
         return None
-    branches = [b.strip() for b in rows.splitlines()
-                if b.strip().startswith("spec/") and b.strip().split("/")[1] in mine["specs"]]
+    branches = [
+        b.strip()
+        for b in rows.splitlines()
+        if b.strip().startswith("spec/") and b.strip().split("/")[1] in mine["specs"]
+    ]
     # `--no-merged` значит «ещё НЕ ВЛИТЫ», и это ось, НЕЗАВИСИМАЯ от «отстают»: ветка бывает впереди при
     # нулевом отставании — тогда `git rebase` отвечал бы «up to date» и ничего не менял, — и
     # бывает позади без своих коммитов, тогда `--no-merged` молчит вовсе. Поэтому текст говорит «не влиты»,
     # а не «отстают».
-    return (f"ветки задач ещё не влиты в {main_name}: {', '.join(branches)} — это НЕ отставание; "
-            f"отставание считается отдельно: git rev-list --left-right --count {main_name}...<ветка>"
-            if branches else None)
+    return (
+        tr(
+            "core.taskcmd.rebase_hint.1",
+            "ветки задач ещё не влиты в {main_name}: {value2} — это НЕ отставание; отставание считается отдельно: git "
+            "rev-list --left-right --count {main_name}...<ветка>",
+            main_name=main_name,
+            value2=", ".join(branches),
+        )
+        if branches
+        else None
+    )
 
 
 def branch_target(head: str | None = None) -> str | None:
@@ -1703,6 +2454,7 @@ def branch_target(head: str | None = None) -> str | None:
     import re
 
     from . import hooks
+
     if head is None:
         try:
             head = hooks.git("rev-parse", "--abbrev-ref", "HEAD", cwd=_rc()).strip()
@@ -1717,6 +2469,7 @@ def branch_target(head: str | None = None) -> str | None:
 def git_user() -> str:
     """`git config user.name` этого чекаута — им подписаны коммиты и по нему адресуются замечания."""
     from . import hooks
+
     try:
         return hooks.git("config", "user.name", check=False, cwd=_rc()).strip()
     except Exception:
@@ -1735,10 +2488,11 @@ def branch_targets() -> set[str]:
     Сбой git → пусто: `sync` не обязан падать из-за подсказки."""
     from . import hooks
     from .approve import same_person
+
     out: set[str] = set()
     current = branch_target()
     if current:
-        out.add(current)                      # текущая ветка — всегда моя, кто бы ни был её последним автором
+        out.add(current)  # текущая ветка — всегда моя, кто бы ни был её последним автором
     try:
         rows = hooks.git("branch", "--list", "spec/*", "--format=%(refname:short)", check=False, cwd=_rc())
         me = hooks.git("config", "user.name", check=False, cwd=_rc()).strip()
@@ -1751,7 +2505,7 @@ def branch_targets() -> set[str]:
         spec_id = target.split(":", 1)[1].split("#", 1)[0]
         owner = spec_owner(spec_id)
         if me and owner is not None and not same_person(owner, me):
-            continue                          # ветка задачи чужой спеки — не моё ожидание
+            continue  # ветка задачи чужой спеки — не моё ожидание
         out.add(target)
     return out
 
@@ -1795,7 +2549,7 @@ def drain(svc, cursor: int, limit: int) -> tuple[list[dict], dict]:
     page: dict = {"events": [], "next_cursor": cursor}
     at, resync, hit_cap = cursor, None, True
     for n in range(max(1, SYNC_MAX_PAGES)):
-        page = dict(svc.changes(at, limit))      # копия: страница двойника/клиента не наша, чтобы её править
+        page = dict(svc.changes(at, limit))  # копия: страница двойника/клиента не наша, чтобы её править
         # `resync` принадлежит ПЕРВОЙ странице — он про курсор читателя, — а ответ судят по ПОСЛЕДНЕЙ: сигнал
         # «события потеряны» переносится с первой, иначе он молча исчезал бы со второй. С последующих страниц
         # он не берётся вовсе: события, которые сборщик хранит ниже горизонта (цели с записью или лизой,
@@ -1809,7 +2563,7 @@ def drain(svc, cursor: int, limit: int) -> tuple[list[dict], dict]:
         events += got
         at = page.get("next_cursor", at)
         if len(got) < full:
-            hit_cap = False          # страница неполная — лента кончилась, а не упёрлись в предел
+            hit_cap = False  # страница неполная — лента кончилась, а не упёрлись в предел
             break
     if resync:
         page["resync"] = resync
@@ -1839,23 +2593,45 @@ def name_what_is_left(out: dict, svc, skipped_before: int = 0, hit_cap: bool = F
         # тот момент кончилась, и события, пришедшие после, не обрезка, а просто более новые. Без этого
         # различия предупреждение сыпалось бы на каждом коротком ответе — шум вместо сигнала.
         if remaining and hit_cap:
-            out["warnings"].append({
-                "target": f"cursor:{at}", "kind": "behind",
-                "detail": f"за курсором осталось {remaining} событий: прочитан предел "
-                          f"{SYNC_MAX_PAGES} страниц за вызов — повторите sdd sync"})
+            out["warnings"].append(
+                {
+                    "target": f"cursor:{at}",
+                    "kind": "behind",
+                    "detail": tr(
+                        "core.taskcmd.name_what_is_left.1",
+                        "за курсором осталось {remaining} событий: прочитан предел {SYNC_MAX_PAGES} страниц за вызов — "
+                        "повторите sdd sync",
+                        remaining=remaining,
+                        SYNC_MAX_PAGES=SYNC_MAX_PAGES,
+                    ),
+                }
+            )
         oldest = out.get("oldest_cursor")
         if oldest is not None and resync:
             available = max(0, last - (int(oldest) - 1))
             for w in out["warnings"]:
                 if w.get("kind") == "resync":
-                    w["detail"] = f"{w['detail']}; с горизонта retention доступно к чтению {available} событий"
+                    w["detail"] = tr(
+                        "core.taskcmd.name_what_is_left.2",
+                        "{detail}; с горизонта retention доступно к чтению {available} событий",
+                        detail=w["detail"],
+                        available=available,
+                    )
     # Хвост первого запуска считается БЕЗ обращения к хранилищу и строится в ОДНОМ месте: две копии
     # этого предупреждения (в ветке раннего возврата и здесь) разошлись бы при первой правке текста.
     if skipped_before:
-        out["warnings"].append({
-            "target": f"cursor:{at}", "kind": "tail_only",
-            "detail": f"первый запуск читает ХВОСТ: {skipped_before} событий старше хвоста пропущены "
-                      f"намеренно (не стена истории) — за ними sdd sync --cursor <n>"})
+        out["warnings"].append(
+            {
+                "target": f"cursor:{at}",
+                "kind": "tail_only",
+                "detail": tr(
+                    "core.taskcmd.name_what_is_left.3",
+                    "первый запуск читает ХВОСТ: {skipped_before} событий старше хвоста пропущены намеренно (не стена "
+                    "истории) — за ними sdd sync --cursor <n>",
+                    skipped_before=skipped_before,
+                ),
+            }
+        )
 
 
 def sync(limit: int = 50, no_merge: bool = False, cursor: int | None = None) -> dict:
@@ -1870,17 +2646,22 @@ def sync(limit: int = 50, no_merge: bool = False, cursor: int | None = None) -> 
     import subprocess
 
     from . import hooks
+
     stage = "precondition"
     try:
         head = hooks.git("rev-parse", "--abbrev-ref", "HEAD", cwd=_rc()).strip()
     except Exception as exc:
-        return {"error": f"git недоступен ({exc})", "stage": stage}
+        return {"error": tr("core.taskcmd.sync.1", "git недоступен ({exc})", exc=exc), "stage": stage}
     out: dict = {"ok": True, "branch": head, "merged": None, "events": [], "next_cursor": None, "warnings": []}
     answer = None
     if not no_merge:
         if hooks.git("status", "--porcelain", cwd=_rc()).strip():
-            return {"error": "рабочее дерево не чистое — закоммитьте или уберите изменения", "stage": stage,
-                    "branch": head, "hint": "git status; затем sdd sync"}
+            return {
+                "error": tr("core.taskcmd.sync.2", "рабочее дерево не чистое — закоммитьте или уберите изменения"),
+                "stage": stage,
+                "branch": head,
+                "hint": tr("core.taskcmd.sync.3", "git status; затем sdd sync"),
+            }
         stage = "merge"
         try:
             answer = default_tip()
@@ -1892,46 +2673,94 @@ def sync(limit: int = 50, no_merge: bool = False, cursor: int | None = None) -> 
             # базы: предупреждение, а не traceback без JSON.
             answer = None
             out["base_source"] = "unrecoverable"
-            out["base_warnings"] = []                         # ответчик не ответил — его предупреждений нет
-            out["warnings"].append({"target": f"branch:{head}", "kind": "base_unavailable", "detail": (
-                f"кончик default-ветки не получен ({type(exc).__name__}: {sdd.redact_dsn(str(exc))[:160]}) — "
-                f"fast-forward не выполнен")})
+            out["base_warnings"] = []  # ответчик не ответил — его предупреждений нет
+            out["warnings"].append(
+                {
+                    "target": f"branch:{head}",
+                    "kind": "base_unavailable",
+                    "detail": (
+                        tr(
+                            "core.taskcmd.sync.4",
+                            "кончик default-ветки не получен ({value1}: {value2}) — fast-forward не выполнен",
+                            value1=type(exc).__name__,
+                            value2=sdd.redact_dsn(str(exc))[:160],
+                        )
+                    ),
+                }
+            )
     if answer is not None:
         out["base_source"] = answer["source"]
         # Предупреждения ответчика — отдельным полем, не в `warnings[]`: те — сигналы, по пустоте которых агент
         # судит «делать нечего», а источник базы назван всегда, в том числе там, где действия он не требует
         # (локальная `main` впереди сервера до push).
         out["base_warnings"] = list(answer["warnings"])
-        tip_sha = hooks.git("rev-parse", "--verify", "--quiet", f"{answer['tip']}^{{commit}}", check=False,
-                            cwd=_rc()).strip()
+        tip_sha = hooks.git(
+            "rev-parse", "--verify", "--quiet", f"{answer['tip']}^{{commit}}", check=False, cwd=_rc()
+        ).strip()
         common = hooks.git("merge-base", "HEAD", tip_sha, check=False, cwd=_rc()).strip() if tip_sha else ""
         if not common:
             # Кончика нет как объекта или у ветки с ним нет общего предка: сдвигать не к чему, но лента
             # событий от этого не зависит — предупреждение, а не ранний возврат. О событиях detail молчит:
             # он пишется до их стадии, и при лежащей координации соврал бы.
-            why = (f"нет общего предка у {head} и {answer['ref']}" if tip_sha
-                   else f"кончик '{answer['ref']}' не найден в репозитории")
-            out["warnings"].append({"target": f"branch:{head}", "kind": "base_unavailable",
-                                    "detail": f"{why} — fast-forward не выполнен"})
+            why = (
+                tr("core.taskcmd.sync.5", "нет общего предка у {head} и {ref}", head=head, ref=answer["ref"])
+                if tip_sha
+                else tr("core.taskcmd.sync.6", "кончик '{ref}' не найден в репозитории", ref=answer["ref"])
+            )
+            out["warnings"].append(
+                {
+                    "target": f"branch:{head}",
+                    "kind": "base_unavailable",
+                    "detail": tr("core.taskcmd.sync.7", "{why} — fast-forward не выполнен", why=why),
+                }
+            )
         else:
             out["base_tip"] = tip_sha[:12]
-            counts = hooks.git("rev-list", "--left-right", "--count", f"{tip_sha}...HEAD", check=False,
-                               cwd=_rc()).split()
+            counts = hooks.git(
+                "rev-list", "--left-right", "--count", f"{tip_sha}...HEAD", check=False, cwd=_rc()
+            ).split()
             behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (0, 0)
             # Расхождение — ОБА счёта ненулевые. Свои коммиты при нулевом «позади» (ветка содержит кончик) —
             # обычная работа над задачей: сдвигать нечего, сигнала нет.
             if behind and ahead:
-                out["warnings"].append({"target": f"branch:{head}", "kind": "diverged", "detail": (
-                    f"{head} позади {answer['ref']} на {behind} и впереди на {ahead} коммит(ов) — fast-forward "
-                    f"невозможен: git rebase {answer['ref']} (конфликты решает holder ветки), затем sdd sync")})
+                out["warnings"].append(
+                    {
+                        "target": f"branch:{head}",
+                        "kind": "diverged",
+                        "detail": (
+                            tr(
+                                "core.taskcmd.sync.8",
+                                "{head} позади {ref} на {behind} и впереди на {ahead} коммит(ов) — fast-forward невозможен: "
+                                "git rebase {ref_2} (конфликты решает holder ветки), затем sdd sync",
+                                head=head,
+                                ref=answer["ref"],
+                                behind=behind,
+                                ahead=ahead,
+                                ref_2=answer["ref"],
+                            )
+                        ),
+                    }
+                )
             elif behind:
                 before = hooks.git("rev-parse", "HEAD", cwd=_rc()).strip()
-                proc = subprocess.run(["git", "merge", "--ff-only", tip_sha], capture_output=True, text=True,
-                                      encoding="utf-8", errors="replace", cwd=_rc())
-                if proc.returncode != 0:      # не расхождение (его счёт выше), а помеха рабочего дерева
-                    return {"error": f"ff-merge {answer['ref']} не выполнен", "stage": stage, "branch": head,
-                            "detail": (proc.stderr or proc.stdout).strip()[:300], "base_source": answer["source"],
-                            "base_warnings": out["base_warnings"], "hint": "git status; затем sdd sync"}
+                proc = subprocess.run(
+                    ["git", "merge", "--ff-only", tip_sha],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=_rc(),
+                )
+                if proc.returncode != 0:  # не расхождение (его счёт выше), а помеха рабочего дерева
+                    return {
+                        "error": tr("core.taskcmd.sync.9", "ff-merge {ref} не выполнен", ref=answer["ref"]),
+                        "stage": stage,
+                        "branch": head,
+                        "detail": (proc.stderr or proc.stdout).strip()[:300],
+                        "base_source": answer["source"],
+                        "base_warnings": out["base_warnings"],
+                        "hint": tr("core.taskcmd.sync.10", "git status; затем sdd sync"),
+                    }
                 after = hooks.git("rev-parse", "HEAD", cwd=_rc()).strip()
                 out["merged"] = {"from": before[:12], "to": after[:12]} if before != after else None
     # --- события с курсора читателя: вся стадия под try, иначе падение координации в полёте даёт
@@ -1939,13 +2768,14 @@ def sync(limit: int = 50, no_merge: bool = False, cursor: int | None = None) -> 
     stage = "coord"
     try:
         from ..coord.service import CoordService
+
         svc = CoordService.from_env()
         # Слива следа здесь НЕТ и быть не может: `emit` — пишущий метод, а `sdd sync` не вправе вызвать
         # ни одного (`sync` только читает и делает ff-merge). Места слива: `claim`, `release` и ПИШУЩАЯ
         # половина `integrate` (`_finish`), куда `--dry-run` не доходит.
         saved = read_cursor(svc.project) if cursor is None else int(cursor)
         skipped_before = 0
-        if saved is None:                 # первый запуск: хвост, а не стена истории
+        if saved is None:  # первый запуск: хвост, а не стена истории
             head_page = svc.changes(0, 1)
             newest = svc.store.stats(svc.project).get("last_cursor") or 0
             saved = max(0, int(newest) - max(1, limit))
@@ -1959,9 +2789,9 @@ def sync(limit: int = 50, no_merge: bool = False, cursor: int | None = None) -> 
         out["next_cursor"] = page.get("next_cursor", saved)
         out["oldest_cursor"] = page.get("oldest_cursor")
         write_cursor(out["next_cursor"], svc.project)
-        mine = my_targets(svc)                               # квалификация событий
+        mine = my_targets(svc)  # квалификация событий
         known = set()
-        target = branch_target()                             # ветка задачи — ожидание, переживающее истечение TTL
+        target = branch_target()  # ветка задачи — ожидание, переживающее истечение TTL
         if target and target not in mine["completed"]:
             try:
                 known = set() if svc.has_release(target) else {target}  # release(done) → ждём merge, а не потеряли
@@ -1977,28 +2807,30 @@ def sync(limit: int = 50, no_merge: bool = False, cursor: int | None = None) -> 
             except Exception:
                 told = None
         # `+=`, а не `=`: предупреждения git-стадии (`diverged`, `base_unavailable`) уже в ответе
-        out["warnings"] += (classify_events(out["events"], mine, page, saved, ref=told["ref"] if told else None)
-                            + lost_targets(mine["active"], mine, known, svc.holder))
+        out["warnings"] += classify_events(
+            out["events"], mine, page, saved, ref=told["ref"] if told else None
+        ) + lost_targets(mine["active"], mine, known, svc.holder)
         name_what_is_left(out, svc, skipped_before, page.get("hit_cap", False))
-        try:                                   # один вызов свёртки за sync;
+        try:  # один вызов свёртки за sync;
             out["warnings"] += open_remark_signals(svc.remarks(), mine.get("me") or "")
-        except Exception:                      # сбой свёртки молчит и не стирает уже прочитанные события
+        except Exception:  # сбой свёртки молчит и не стирает уже прочитанные события
             pass
         # Не ответил ни один вопрос — подсказки нет: свой вопрос `rebase_hint` был бы вторым тем же.
         hint = rebase_hint(mine, told) if told is not None else None
         if hint:
             out["hint"] = hint
-    except Exception as exc:              # advisory: синхронизация с main не зависит от БД
-        out["coord"] = "skipped"          # уже прочитанные события и курсор остаются в ответе
+    except Exception as exc:  # advisory: синхронизация с main не зависит от БД
+        out["coord"] = "skipped"  # уже прочитанные события и курсор остаются в ответе
         out["coord_error"] = sdd.redact_dsn(exc)
     return out
 
 
 def run_sync(args) -> int:
     import json
+
     sdd.setup_stdout()
     out = sync(args.limit, args.no_merge, args.cursor)
-    print(json.dumps(out, ensure_ascii=False, indent=2))          # stdout — ровно один JSON-объект
+    print(json.dumps(out, ensure_ascii=False, indent=2))  # stdout — ровно один JSON-объект
     # Источник базы назван и на пути ошибки: отказ ff после подмены кончика без этих строк читался бы молча
     for w in out.get("base_warnings", []):
         print(f"[warn] base: {w}", file=sys.stderr)
@@ -2008,8 +2840,15 @@ def run_sync(args) -> int:
     if out.get("coord") == "skipped":
         # «merge выполнен» — только когда HEAD сдвинут: при `--no-merge`, нечего сдвигать, `diverged` и
         # `base_unavailable` слияния не было, и строка лгала бы
-        print(f"[warn] координация недоступна ({out.get('coord_error')}) — события не прочитаны"
-              + (", merge выполнен" if out.get("merged") else ""), file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd.run_sync.1",
+                "[warn] координация недоступна ({value1}) — события не прочитаны",
+                value1=out.get("coord_error"),
+            )
+            + (tr("core.taskcmd.run_sync.2", ", merge выполнен") if out.get("merged") else ""),
+            file=sys.stderr,
+        )
     if out.get("merged"):
         print(f"[info] {out['branch']}: {out['merged']['from']} → {out['merged']['to']}", file=sys.stderr)
     for w in out.get("warnings", []):
@@ -2020,13 +2859,18 @@ def run_sync(args) -> int:
     # сделать шаг — повторить sync. Без кода возврата обрезка доходила бы только до того, кто читает
     # JSON глазами.
     if any(w.get("kind") in ("lease_lost", "resync", "behind") for w in out.get("warnings", [])):
-        return 3                                                   # успех, но требуется действие
+        return 3  # успех, но требуется действие
     return 0
 
 
 # ------------------------------------------------------------------ sdd integrate
 
-SAFE_QUOTE_FORM = "цитируйте запись в безопасной форме: экранируйте трубы `\\|` или снимите ведущий дефис"
+
+def safe_quote_form() -> str:
+    return tr(
+        "core.taskcmd.module.4",
+        "цитируйте запись в безопасной форме: экранируйте трубы `\\|` или снимите ведущий дефис",
+    )
 
 
 def journal_line_checked(line: str) -> str:
@@ -2044,9 +2888,15 @@ def journal_line_checked(line: str) -> str:
     head = sdd.JOURNAL_HEAD_RE.match(folded)
     if not head:
         raise sdd.JournalLineRefused(
-            f"строка журнала не записана: в начале нет головы записи `- <дата> <время> | <кто> | <вид> |`: "
-            f"«{folded[:120]}» — соберите строку через common.journal_record(who, kind, body)",
-            reason="no_head", line=folded)
+            tr(
+                "core.taskcmd.journal_line_checked.1",
+                "строка журнала не записана: в начале нет головы записи `- <дата> <время> | <кто> | <вид> |`: "
+                "«{value1}» — соберите строку через common.journal_record(who, kind, body)",
+                value1=folded[:120],
+            ),
+            reason="no_head",
+            line=folded,
+        )
     inner = sdd.JOURNAL_HEAD_RE.search(folded, head.end())
     if inner:
         sample = inner.group(0)
@@ -2054,9 +2904,20 @@ def journal_line_checked(line: str) -> str:
         # опасна цитата записи ВНУТРИ строки — любой разрыв строки перед ней (правка руками, построчная подача)
         # делает её записью названного вида.
         raise sdd.JournalLineRefused(
-            f"строка журнала не записана: в хвосте после головы «{head.group(0)}» стоит ещё одна голова записи "
-            f"«{sample}» — цитата записи внутри строки: любой разрыв строки перед ней делает её записью вида "
-            f"`{inner.group('kind')}`; {SAFE_QUOTE_FORM}", reason="head_in_tail", sample=sample, line=folded)
+            tr(
+                "core.taskcmd.journal_line_checked.2",
+                "строка журнала не записана: в хвосте после головы «{value1}» стоит ещё одна голова записи "
+                "«{sample}» — цитата записи внутри строки: любой разрыв строки перед ней делает её записью вида "
+                "`{value3}`; {SAFE_QUOTE_FORM}",
+                value1=head.group(0),
+                sample=sample,
+                value3=inner.group("kind"),
+                SAFE_QUOTE_FORM=safe_quote_form(),
+            ),
+            reason="head_in_tail",
+            sample=sample,
+            line=folded,
+        )
     return folded
 
 
@@ -2072,11 +2933,19 @@ def journal_append(spec_id: str, line: str, *, at: int | None = None) -> str | N
         return None
     line = journal_line_checked(line)
     journal = d / "journal.md"
-    text = sdd.norm(sdd.read_text(journal)) if journal.exists() else JOURNAL_HEADER.format(ref=spec_id)
+    text = sdd.norm(sdd.read_text(journal)) if journal.exists() else journal_header().format(ref=spec_id)
     if at is not None:
         lines = text.split("\n")
         if not 0 <= at < len(lines):
-            raise IndexError(f"journal.md спеки {spec_id}: строки {at} нет (строк {len(lines)})")
+            raise IndexError(
+                tr(
+                    "core.taskcmd.journal_append.1",
+                    "journal.md спеки {spec_id}: строки {at} нет (строк {len})",
+                    spec_id=spec_id,
+                    at=at,
+                    len=len(lines),
+                )
+            )
         lines[at] = line
         sdd.write_text(journal, "\n".join(lines).rstrip("\n") + "\n")
     elif line not in {ln.strip() for ln in text.splitlines()}:
@@ -2102,8 +2971,9 @@ def _branch_leases(branch: str, rng: str | None = None, base: str | None = None)
     Если имя основной ветки уже известно, его можно передать в `base`, чтобы не запрашивать
     имя повторно для каждой ветки."""
     from . import hooks
+
     if rng is None and base is None:
-        base = hooks.default_branch(cwd=_rc())   # прямой вызов; integrate передаёт main_name — один git на ветку
+        base = hooks.default_branch(cwd=_rc())  # прямой вызов; integrate передаёт main_name — один git на ветку
     out = hooks.git("log", "--no-merges", "--format=%x1e%H%x1f%B", rng or f"{base}..{branch}", cwd=_rc())
     shas: list[str] = []
     leases: list[str] = []
@@ -2125,6 +2995,7 @@ def _pending_path(merge_commit: str):
 def _save_pending(payload: dict) -> str | None:
     """Payload события merged → .sdd/pending-merged-<sha>.json (основной источник для --emit-only)."""
     import json
+
     try:
         p = _pending_path(payload["merge_commit"])
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -2143,13 +3014,28 @@ def _warnings_for(svc, targets: list[str], completed_targets: set[str]) -> list[
         try:
             ids = svc.done_lease_ids(t)
             if ids and t not in completed_targets:
-                warnings.append({"target": t, "kind": "stale_release",
-                                 "detail": "события released(done) есть, но запись completed снята "
-                                           "(факт влития, чужой ready с отметкой или abandon/failed) — отметка пойдёт по старому lease"})
+                warnings.append(
+                    {
+                        "target": t,
+                        "kind": "stale_release",
+                        "detail": tr(
+                            "core.taskcmd._warnings_for.1",
+                            "события released(done) есть, но запись completed снята (факт влития, чужой "
+                            "ready с отметкой или abandon/failed) — отметка пойдёт по старому lease",
+                        ),
+                    }
+                )
             if not ids and svc.has_release(t):
-                warnings.append({"target": t, "kind": "retention",
-                                 "detail": "completed есть, события released(done) за горизонтом retention — "
-                                           "сверка Lease: невозможна"})
+                warnings.append(
+                    {
+                        "target": t,
+                        "kind": "retention",
+                        "detail": tr(
+                            "core.taskcmd._warnings_for.2",
+                            "completed есть, события released(done) за горизонтом retention — сверка Lease: невозможна",
+                        ),
+                    }
+                )
         except Exception:
             break
     return warnings
@@ -2168,7 +3054,10 @@ def branch_diff(branch: str, base: str = "HEAD") -> list[str]:
     отставшем чекауте `merge-base(HEAD, branch)` — не то же, что `merge-base(<remote>/<default>, branch)`.
     Умолчание `HEAD` действует для вызывающих, которые базу не передают."""
     from . import hooks
-    return [f.strip() for f in hooks.git("diff", "--name-only", f"{base}...{branch}", cwd=_rc()).splitlines() if f.strip()]
+
+    return [
+        f.strip() for f in hooks.git("diff", "--name-only", f"{base}...{branch}", cwd=_rc()).splitlines() if f.strip()
+    ]
 
 
 def branch_approvals(branch: str, diff: list[str], prefix: str) -> dict[str, str | None]:
@@ -2177,13 +3066,14 @@ def branch_approvals(branch: str, diff: list[str], prefix: str) -> dict[str, str
     `diff` — список от `branch_diff()` (merge-base): двухточечный дифф подсунул бы сюда approvals,
     изменённые в `main`, и запись ветки «нашлась» бы там, где ветка её не трогала."""
     from . import hooks
+
     root = f"{prefix}approvals/"
     out: dict[str, str | None] = {}
     for path in diff:
         if not (path.startswith(root) and path.endswith(".md")):
             continue
         text = hooks.git("show", f"{branch}:{path}", cwd=_rc(), check=False)
-        out[path[len(root):]] = text or None
+        out[path[len(root) :]] = text or None
     return out
 
 
@@ -2191,6 +3081,7 @@ def branch_gate_records(approvals: dict[str, str | None]) -> dict[str, dict]:
     """Записи гейтов, которые несёт ветка: путь документа (от SDD-корня) → последняя запись про него.
     Порядок тот же, что у `validate.latest_gate_record`: файлы по алфавиту, внутри файла — последняя запись."""
     from . import validate
+
     out: dict[str, dict] = {}
     for name in sorted(approvals):
         text = approvals[name]
@@ -2220,17 +3111,33 @@ def default_tip(fetch: bool = True) -> dict:
     коммитов, `range_base` отказывает «обратным диапазоном», а для `sync` это ровно обычный случай —
     fast-forward. Диапазон нужен `integrate`, и его добавляет `resolve_base`."""
     from . import hooks
+
     fetched = hooks.fetch_default(cwd=_rc()) if fetch else False
     sha = hooks.remote_base_sha(cwd=_rc())
     warnings: list[str] = []
     if not sha:
         local = hooks.default_branch(cwd=_rc())
-        warnings.append(f"remote не найден: база взята от локальной ветки '{local}'. Счёт коммитов, лиз и "
-                        f"целей может быть ЗАВЫШЕН, если ваша '{local}' отстала от сервера")
+        warnings.append(
+            tr(
+                "core.taskcmd.default_tip.1",
+                "remote не найден: база взята от локальной ветки '{local}'. Счёт коммитов, лиз и целей может быть "
+                "ЗАВЫШЕН, если ваша '{local}' отстала от сервера",
+                local=local,
+            )
+        )
         return {"tip": local, "ref": local, "source": "local", "warnings": warnings}
     if not fetched:
-        warnings.append("fetch не прошёл: база взята по имеющимся ссылкам remote — они могли устареть" if fetch else
-                        "fetch не делался: база взята по имеющимся ссылкам remote — они могли устареть")
+        warnings.append(
+            tr(
+                "core.taskcmd.default_tip.2",
+                "fetch не прошёл: база взята по имеющимся ссылкам remote — они могли устареть",
+            )
+            if fetch
+            else tr(
+                "core.taskcmd.default_tip.3",
+                "fetch не делался: база взята по имеющимся ссылкам remote — они могли устареть",
+            )
+        )
     # ЗЕРКАЛЬНЫЙ случай: не чекаут отстал от сервера, а СЕРВЕР отстал от локальной default-ветки (коммиты
     # ещё не запушены). Тогда база от `<remote>/<default>` втягивает в диапазон ветки коммиты самой main —
     # тот же сбой с обратной стороны. Один устаревший ref ломает три шага сразу: тот же ответ уходит базой
@@ -2239,22 +3146,39 @@ def default_tip(fetch: bool = True) -> dict:
     # предковости: `rev-list --count` отвечает stdout'ом, и расхождение (оба счётчика ненулевые) отличимо
     # от «строго впереди» — там базу оставляем за remote'ом, и общего предка находит `range_base`.
     local_name = hooks.default_branch(cwd=_rc())
-    local_sha = hooks.git("rev-parse", "--verify", "--quiet", f"{local_name}^{{commit}}",
-                          cwd=_rc(), check=False).strip()
+    local_sha = hooks.git(
+        "rev-parse", "--verify", "--quiet", f"{local_name}^{{commit}}", cwd=_rc(), check=False
+    ).strip()
     source = "remote-stale" if not fetched else "remote"
     remote_ref = hooks.remote_default_ref(cwd=_rc())
     ref = remote_ref.removeprefix("refs/remotes/") if remote_ref else sha[:12]
     if local_sha and local_sha != sha:
-        ahead = (hooks.git("rev-list", "--count", f"{sha}..{local_sha}", cwd=_rc(), check=False).strip() or "0")
-        behind = (hooks.git("rev-list", "--count", f"{local_sha}..{sha}", cwd=_rc(), check=False).strip() or "0")
+        ahead = hooks.git("rev-list", "--count", f"{sha}..{local_sha}", cwd=_rc(), check=False).strip() or "0"
+        behind = hooks.git("rev-list", "--count", f"{local_sha}..{sha}", cwd=_rc(), check=False).strip() or "0"
         if ahead != "0" and behind == "0":
-            warnings.append(f"remote отстал: '{local_name}' впереди {sha[:12]} на {ahead} коммит(ов) и содержит "
-                            f"его — база взята от локальной ветки, иначе её собственные коммиты попали бы в "
-                            f"диапазон ветки")
+            warnings.append(
+                tr(
+                    "core.taskcmd.default_tip.4",
+                    "remote отстал: '{local_name}' впереди {value2} на {ahead} коммит(ов) и содержит его — база взята от "
+                    "локальной ветки, иначе её собственные коммиты попали бы в диапазон ветки",
+                    local_name=local_name,
+                    value2=sha[:12],
+                    ahead=ahead,
+                )
+            )
             sha, ref, source = local_sha, local_name, "local-ahead"
         elif ahead != "0" and behind != "0":
-            warnings.append(f"локальная '{local_name}' и {sha[:12]} РАЗОШЛИСЬ (+{ahead}/-{behind}) — база "
-                            f"остаётся за remote'ом, диапазон считается от общего предка")
+            warnings.append(
+                tr(
+                    "core.taskcmd.default_tip.5",
+                    "локальная '{local_name}' и {value2} РАЗОШЛИСЬ (+{ahead}/-{behind}) — база остаётся за remote'ом, "
+                    "диапазон считается от общего предка",
+                    local_name=local_name,
+                    value2=sha[:12],
+                    ahead=ahead,
+                    behind=behind,
+                )
+            )
     return {"tip": sha, "ref": ref, "source": source, "warnings": warnings}
 
 
@@ -2267,6 +3191,7 @@ def resolve_base(branch: str) -> dict:
     `range_base` зовётся с `cwd=_rc()`: ушедшая вперёд база — норма, а не отказ, и вторым значением он
     возвращает запрошенную, чтобы вызывающий назвал обе."""
     from . import hooks
+
     answer = default_tip()
     sha, source, warnings = answer["tip"], answer["source"], list(answer["warnings"])
     if source == "local":
@@ -2283,10 +3208,20 @@ def resolve_base(branch: str) -> dict:
         # РАЗЛИЧАЕТ своими сообщениями, но бросает. `integrate` на этом месте не бросает и всегда
         # отвечает словарём; отдать вызывающему traceback вместо `{"error": …}` значит
         # заменить «отказ с внятной причиной» на аварию. Причину сохраняем дословно.
-        return {"error": f"база диапазона непригодна: {exc}", "source": "unrecoverable", "warnings": []}
+        return {
+            "error": tr("core.taskcmd.resolve_base.1", "база диапазона непригодна: {exc}", exc=exc),
+            "source": "unrecoverable",
+            "warnings": [],
+        }
     if requested:
-        warnings.append(f"база {requested[:12]} ушла вперёд относительно ветки — диапазон считается от общего "
-                        f"предка {actual[:12]}")
+        warnings.append(
+            tr(
+                "core.taskcmd.resolve_base.2",
+                "база {value1} ушла вперёд относительно ветки — диапазон считается от общего предка {value2}",
+                value1=requested[:12],
+                value2=actual[:12],
+            )
+        )
     # `base` и `tip` — РАЗНЫЕ ответы на разные вопросы, и одним полем их держать нельзя.
     # `base` — merge-base: от него считаются коммиты и лизы ВЕТКИ, и отмотка `range_base` здесь верна.
     # `tip` — кончик default-ветки: из него читается текст документа «как он выглядит в main СЕЙЧАС»
@@ -2297,8 +3232,9 @@ def resolve_base(branch: str) -> dict:
     return {"base": actual, "tip": sha, "source": source, "requested": requested, "warnings": warnings}
 
 
-def gate_stale_warnings(branch: str, base: str | None = None, tip: str | None = None,
-                        main_name: str | None = None) -> list[dict]:
+def gate_stale_warnings(
+    branch: str, base: str | None = None, tip: str | None = None, main_name: str | None = None
+) -> list[dict]:
     """`warnings[] {kind: gate_stale}` — гейт-документы, которые ветка меняет так, что запись гейта перестанет
     им соответствовать. Считается ДО merge и не трогает дерево: список файлов
     `branch_diff(<branch>, base)`, содержимое — `git show <branch>:<path>` (+1 `show` на документ).
@@ -2320,15 +3256,16 @@ def gate_stale_warnings(branch: str, base: str | None = None, tip: str | None = 
     попавший в (а), в (б) не считается — одно расхождение, одно предупреждение.
     Нет git/истории или сломанный вызов → пусто: предупреждение не обязано ронять интеграцию."""
     from . import hooks, validate
+
     try:
         prefix = sdd.sdd_prefix()
         gated: dict[str, Path] = {}
         for doc in validate.gate_candidates():
-            try:   # документ вне репозитория (пути-константы модуля) в diff ветки попасть не может
+            try:  # документ вне репозитория (пути-константы модуля) в diff ветки попасть не может
                 gated[doc.relative_to(sdd.REPO).as_posix()] = doc
             except ValueError:
                 continue
-        anchor = base or "HEAD"    # база передана вызывающим: тот же ответ, что у остального --dry-run
+        anchor = base or "HEAD"  # база передана вызывающим: тот же ответ, что у остального --dry-run
         tip_anchor = tip or "HEAD"  # КОНЧИК default-ветки — только для прохода (б); без него — HEAD, как у anchor
         diff = branch_diff(branch, base=anchor)
         changed = [f for f in diff if f in gated]
@@ -2336,7 +3273,7 @@ def gate_stale_warnings(branch: str, base: str | None = None, tip: str | None = 
         out: list[dict] = []
         mr = sdd.gates_mode() == "mr"
         # режим mr: записи — гейт-коммиты истории ветки; «запись, которую несёт ветка» — гейт-коммит из anchor..branch
-        index = validate.gate_record_index(approvals, ref=branch)   # один проход на весь вызов
+        index = validate.gate_record_index(approvals, ref=branch)  # один проход на весь вызов
         if mr:
             # Диапазон — от `anchor`, то есть от ТОЙ ЖЕ базы, что у остального ответа: второй, независимый
             # резолвер базы внутри той же функции дал бы два мнения о том, что такое `main`.
@@ -2344,44 +3281,57 @@ def gate_stale_warnings(branch: str, base: str | None = None, tip: str | None = 
             # уехавший в main, попал бы в «записи, которые несёт ветка»: ветка получила бы предупреждение о
             # документе, которого не касалась. Режим `mr` — продакшн-режим гейтов платформы, поэтому это
             # важнее всего именно там.
-            new_commits = set(hooks.git("rev-list", f"{anchor}..{branch}", cwd=_rc(),
-                                        check=False).split())
+            new_commits = set(hooks.git("rev-list", f"{anchor}..{branch}", cwd=_rc(), check=False).split())
             branch_records = {key: rec for key, rec in index.items() if rec.get("commit") in new_commits}
         else:
             branch_records = branch_gate_records(approvals)
     except hooks.GitMissing:
-        return []                             # git недоступен вовсе — проверять нечего, это не поломка
+        return []  # git недоступен вовсе — проверять нечего, это не поломка
     except Exception as exc:
         # Подготовка (список документов, дифф, индекс) сорвалась до первой находки: терять нечего,
         # но молчать нельзя — молчание читается как «расхождений нет».
         if _no_history(exc):
-            return []                         # пустой репозиторий или ветка без merge-base: данных нет
+            return []  # пустой репозиторий или ветка без merge-base: данных нет
         return [_stale_error(branch, exc)]
     # Дальше — try на КАЖДЫЙ документ: ошибка одного добавляется к находкам, а не заменяет их
     # (один try на весь проход при сбое на n-м документе терял бы n-1 найденных расхождений, оставив одну
     # ошибку).
-    for path in changed:                      # (а) ветка меняет документ
+    for path in changed:  # (а) ветка меняет документ
         try:
             text = hooks.git("show", f"{branch}:{path}", cwd=_rc())
+            if mr:
+                text = validate.git_gate_text(text)
             drift = validate.gate_drift_for_text(gated[path], text, approvals, index=index)
         except Exception as exc:
-            out.append(_stale_error(path[len(prefix):] if path.startswith(prefix) else path, exc))
+            out.append(_stale_error(path[len(prefix) :] if path.startswith(prefix) else path, exc))
             continue
         if drift:
-            out.append({"target": drift["doc"], "kind": "gate_stale",
-                        "detail": f"{drift['gate']} записан ({drift['by']}, {drift['at']}), ветка меняет документ — "
-                                  f"после merge потребуется пере-approve"})
-    for key, record in branch_records.items():                   # (б) ветка меняет запись, документ — в main
+            out.append(
+                {
+                    "target": drift["doc"],
+                    "kind": "gate_stale",
+                    "detail": tr(
+                        "core.taskcmd.gate_stale_warnings.1",
+                        "{gate} записан ({by}, {at}), ветка меняет документ — после merge потребуется пере-approve",
+                        gate=drift["gate"],
+                        by=drift["by"],
+                        at=drift["at"],
+                    ),
+                }
+            )
+    for key, record in branch_records.items():  # (б) ветка меняет запись, документ — в main
         path = f"{prefix}{key}"
         if path in set(changed) or path not in gated:
-            continue                          # уже посчитано проходом (а) либо документ не под гейтом
+            continue  # уже посчитано проходом (а) либо документ не под гейтом
         try:
             # КОНЧИК, а не merge-base: вопрос прохода (б) — «как документ выглядит в main СЕЙЧАС», а на
             # merge-base правки main ещё нет, `git show` вернул бы пустоту, и `continue` ниже съел бы документ
             # целиком. Диапазон при этом по-прежнему считается от `anchor`: это разные вопросы.
             text = hooks.git("show", f"{tip_anchor}:{path}", cwd=_rc(), check=False)
             if not text:
-                continue                      # документа в базе ещё нет (его создаёт другая ветка)
+                continue  # документа в базе ещё нет (его создаёт другая ветка)
+            if mr:
+                text = validate.git_gate_text(text)
             drift = validate.drift_of_record(record, key, text)
             if drift and not main_name:
                 main_name = hooks.default_branch(cwd=_rc())
@@ -2389,26 +3339,54 @@ def gate_stale_warnings(branch: str, base: str | None = None, tip: str | None = 
             out.append(_stale_error(key, exc))
             continue
         if drift:
-            out.append({"target": key, "kind": "gate_stale",
-                        "detail": f"{drift['gate']} записан веткой ({drift['by']}, {drift['at']}), но документ "
-                                  f"в {main_name} изменился после этой записи — обновите ветку (git merge {main_name}) "
-                                  f"и одобрите заново"})
+            out.append(
+                {
+                    "target": key,
+                    "kind": "gate_stale",
+                    "detail": tr(
+                        "core.taskcmd.gate_stale_warnings.2",
+                        "{gate} записан веткой ({by}, {at}), но документ в {main_name} изменился после этой "
+                        "записи — обновите ветку (git merge {main_name}) и одобрите заново",
+                        gate=drift["gate"],
+                        by=drift["by"],
+                        at=drift["at"],
+                        main_name=main_name,
+                    ),
+                }
+            )
     return out
 
 
 def _stale_error(target: str, exc: Exception) -> dict:
     """Ошибка проверки как находка: с именем документа (или ветки, если сорвалась подготовка)."""
-    return {"target": target, "kind": "gate_stale_error",
-            "detail": f"проверка gate_stale не выполнена ({type(exc).__name__}: {str(exc)[:160]}) — "
-                      f"расхождение «запись гейта ↔ документ» по {target} осталось непроверенным"}
+    return {
+        "target": target,
+        "kind": "gate_stale_error",
+        "detail": tr(
+            "core.taskcmd._stale_error.1",
+            "проверка gate_stale не выполнена ({value1}: {value2}) — расхождение «запись гейта ↔ документ» по "
+            "{target} осталось непроверенным",
+            value1=type(exc).__name__,
+            value2=str(exc)[:160],
+            target=target,
+        ),
+    }
 
 
 def _no_history(exc: Exception) -> bool:
     """Отсутствие истории — не поломка: пустой репозиторий, ветка без merge-base, неизвестная ревизия.
     Отличаем по тексту git-ошибки, чтобы не превращать нормальное состояние в предупреждение."""
     text = str(exc).lower()
-    return any(s in text for s in ("unknown revision", "bad revision", "does not have any commits",
-                                   "no merge base", "ambiguous argument"))
+    return any(
+        s in text
+        for s in (
+            "unknown revision",
+            "bad revision",
+            "does not have any commits",
+            "no merge base",
+            "ambiguous argument",
+        )
+    )
 
 
 def emit_only(branch: str) -> dict:
@@ -2418,8 +3396,22 @@ def emit_only(branch: str) -> dict:
     import subprocess
 
     from . import hooks
-    if subprocess.run(["git", "merge-base", "--is-ancestor", branch, "HEAD"], capture_output=True, cwd=_rc()).returncode != 0:
-        return {"error": f"'{branch}' ещё не смержена в HEAD — сначала sdd integrate", "stage": "precondition", "branch": branch}
+
+    if (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", branch, "HEAD"], capture_output=True, cwd=_rc()
+        ).returncode
+        != 0
+    ):
+        return {
+            "error": tr(
+                "core.taskcmd.emit_only.1",
+                "'{branch}' ещё не смержена в HEAD — сначала sdd integrate",
+                branch=branch,
+            ),
+            "stage": "precondition",
+            "branch": branch,
+        }
     payload, pending = None, None
     for p in sorted((sdd.REPO / ".sdd").glob("pending-merged-*.json")):
         try:
@@ -2429,7 +3421,7 @@ def emit_only(branch: str) -> dict:
         if data.get("branch") == branch:
             payload, pending = data, p
             break
-    if payload is None:                                            # fallback: реконструкция из git
+    if payload is None:  # fallback: реконструкция из git
         tip = hooks.git("rev-parse", branch, cwd=_rc()).strip()
         merge_commit, rng = None, None
         for rec in hooks.git("log", "--merges", "--format=%H %P", "-n", "200", "HEAD", cwd=_rc()).splitlines():
@@ -2437,7 +3429,7 @@ def emit_only(branch: str) -> dict:
             if len(parts) >= 3 and parts[2] == tip:
                 merge_commit, rng = parts[0], f"{parts[1]}..{parts[2]}"
                 break
-        if merge_commit is None:                                    # ff-merge: второго родителя нет, tip = merge_commit
+        if merge_commit is None:  # ff-merge: второго родителя нет, tip = merge_commit
             merge_commit = tip
             commits, leases = [], []
             for rec in hooks.git("log", "--format=%x1e%H%x1f%B", "-n", "50", tip, cwd=_rc()).split("\x1e"):
@@ -2445,7 +3437,7 @@ def emit_only(branch: str) -> dict:
                     continue
                 sha, body = rec.split("\x1f", 1)
                 if not hooks.LEASE_RE.search(body) and not hooks.SPEC_REF_RE.search(body):
-                    break                                           # точка расхождения с прежним main — по трейлерам
+                    break  # точка расхождения с прежним main — по трейлерам
                 commits.append(sha.strip())
                 for lid in hooks.LEASE_RE.findall(body):
                     if lid.lower() not in leases:
@@ -2454,29 +3446,57 @@ def emit_only(branch: str) -> dict:
             commits, leases = _branch_leases(branch, rng=rng)
         try:
             from ..coord.service import CoordService
+
             svc = CoordService.from_env()
             lease_targets = svc.targets_for_leases(leases) if leases else {}
         except Exception as exc:
-            return {"error": f"координация недоступна ({sdd.redact_dsn(exc)})", "stage": "emit", "branch": branch}
+            return {
+                "error": tr(
+                    "core.taskcmd.emit_only.2",
+                    "координация недоступна ({value1})",
+                    value1=sdd.redact_dsn(exc),
+                ),
+                "stage": "emit",
+                "branch": branch,
+            }
         targets = sorted(set(lease_targets.values()))
-        payload = {"branch": branch, "merge_commit": merge_commit, "commits": commits, "targets": targets,
-                   "leases": leases, "skipped": [{"lease": x, "reason": "no_release"} for x in leases if x not in lease_targets]}
+        payload = {
+            "branch": branch,
+            "merge_commit": merge_commit,
+            "commits": commits,
+            "targets": targets,
+            "leases": leases,
+            "skipped": [{"lease": x, "reason": "no_release"} for x in leases if x not in lease_targets],
+        }
     try:
         from ..coord.service import CoordService
+
         svc = CoordService.from_env()
-        ev = svc.emit("merged", f"branch:{branch}", payload,
-                      idempotency_key=f"merged:{payload['merge_commit']}")
+        ev = svc.emit("merged", f"branch:{branch}", payload, idempotency_key=f"merged:{payload['merge_commit']}")
     except Exception as exc:
-        return {"error": f"координация недоступна ({sdd.redact_dsn(exc)}) — pending-файл сохранён, повторите позже",
-                "stage": "emit", "branch": branch}
+        return {
+            "error": tr(
+                "core.taskcmd.emit_only.3",
+                "координация недоступна ({value1}) — pending-файл сохранён, повторите позже",
+                value1=sdd.redact_dsn(exc),
+            ),
+            "stage": "emit",
+            "branch": branch,
+        }
     if pending is not None:
         try:
             pending.unlink()
         except Exception:
             pass
-    return {"ok": True, "emit_only": True, "branch": branch, "merge_commit": payload["merge_commit"],
-            "targets": payload.get("targets", []), "event": {"cursor": ev.get("cursor")},
-            "source": "pending" if pending is not None else "git"}
+    return {
+        "ok": True,
+        "emit_only": True,
+        "branch": branch,
+        "merge_commit": payload["merge_commit"],
+        "targets": payload.get("targets", []),
+        "event": {"cursor": ev.get("cursor")},
+        "source": "pending" if pending is not None else "git",
+    }
 
 
 _GRAPH_REBUILD_WARNED: set[str] = set()
@@ -2491,8 +3511,14 @@ def _rebuild_failed(reason: str) -> dict:
     """Неудача пересборки: РОВНО одна подсказка на причину в процессе и ответ-словарь."""
     if reason not in _GRAPH_REBUILD_WARNED:
         _GRAPH_REBUILD_WARNED.add(reason)
-        print(f"[warn] граф не пересобран ({reason}) — влитие не затронуто, соберите позже: "
-              f"sdd graph ingest", file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd._rebuild_failed.1",
+                "[warn] граф не пересобран ({reason}) — влитие не затронуто, соберите позже: sdd graph ingest",
+                reason=reason,
+            ),
+            file=sys.stderr,
+        )
     return {"state": "failed", "why": reason}
 
 
@@ -2511,11 +3537,12 @@ def _rebuild_graph() -> dict:
     Ответ — словарь для поля `graph` в ответе `_finish`: `skipped` (не настроен), `rebuilt` или `failed`
     с причиной. None не возвращается никогда: вызывающий судит по полю, а не по отсутствию ответа."""
     if not sdd.graph_configured():
-        return {"state": "skipped", "why": "граф не настроен"}
+        return {"state": "skipped", "why": tr("core.taskcmd._rebuild_graph.1", "граф не настроен")}
     try:
         from contextlib import redirect_stdout
 
         from ..graph.ingest import ingest
+
         # `ingest` печатает отказ в stdout — это контракт `sdd graph ingest`. Здесь stdout принадлежит вызывающему, и
         # у `sdd integrate` это ровно один JSON-объект: строка отказа, дописанная к нему, сломала бы разбор ответа
         # даже при верных коде возврата и предупреждении. Поэтому пересборка внутри влития говорит в stderr.
@@ -2528,7 +3555,7 @@ def _rebuild_graph() -> dict:
     # там, где граф отказался (напр. «HEAD не на default-ветке»): быстрый отказ выдавался бы за время
     # пересборки, а ответ говорил бы `rebuilt`.
     if rc != 0:
-        return _rebuild_failed(f"sdd graph ingest вернул код {rc}")
+        return _rebuild_failed(tr("core.taskcmd._rebuild_graph.2", "sdd graph ingest вернул код {rc}", rc=rc))
     return {"state": "rebuilt", "rc": rc}
 
 
@@ -2558,25 +3585,65 @@ def integrate(branch: str, dry_run: bool = False, no_coord: bool = False) -> dic
     import subprocess
 
     from . import hooks
+
     stage = "precondition"
     try:
         hooks.git("rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}", cwd=_rc())
     except Exception as exc:
-        return {"error": f"ветка '{branch}' не найдена ({exc})", "stage": stage, "branch": branch}
+        return {
+            "error": tr(
+                "core.taskcmd.integrate.1",
+                "ветка '{branch}' не найдена ({exc})",
+                branch=branch,
+                exc=exc,
+            ),
+            "stage": stage,
+            "branch": branch,
+        }
     main_name = hooks.default_branch(cwd=_rc())
     head = hooks.git("rev-parse", "--abbrev-ref", "HEAD", cwd=_rc()).strip()
-    if head != main_name and not dry_run:         # --dry-run разрешён с любой ветки: диапазон и «влита ли» считаются от main
-        return {"error": f"integrate выполняется на {main_name} (сейчас: {head})", "stage": stage, "branch": branch}
+    if head != main_name and not dry_run:  # --dry-run разрешён с любой ветки: диапазон и «влита ли» считаются от main
+        return {
+            "error": tr(
+                "core.taskcmd.integrate.2",
+                "integrate выполняется на {main_name} (сейчас: {head})",
+                main_name=main_name,
+                head=head,
+            ),
+            "stage": stage,
+            "branch": branch,
+        }
     if hooks.git("status", "--porcelain", cwd=_rc()).strip() and not dry_run:
-        return {"error": "рабочее дерево не чистое — закоммитьте или уберите изменения", "stage": stage, "branch": branch}
+        return {
+            "error": tr(
+                "core.taskcmd.integrate.3",
+                "рабочее дерево не чистое — закоммитьте или уберите изменения",
+            ),
+            "stage": stage,
+            "branch": branch,
+        }
     # «влита ли» — против main, не HEAD: с чужого (отставшего) чекаута влитая ветка иначе не распознавалась,
     # а невлитая могла быть признана влитой
-    if subprocess.run(["git", "merge-base", "--is-ancestor", branch, main_name], capture_output=True, cwd=_rc()).returncode == 0:
-        return {"error": f"already merged: '{branch}' уже предок {main_name}", "stage": stage, "branch": branch}
+    if (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", branch, main_name], capture_output=True, cwd=_rc()
+        ).returncode
+        == 0
+    ):
+        return {
+            "error": tr(
+                "core.taskcmd.integrate.4",
+                "already merged: '{branch}' уже предок {main_name}",
+                branch=branch,
+                main_name=main_name,
+            ),
+            "stage": stage,
+            "branch": branch,
+        }
     # База диапазона — SHA именованного ref после fetch, а не ИМЯ локальной ветки: `main_name` выше остаётся
     # для предусловия и «влита ли» (им нужно имя), а счёт коммитов и целей идёт от remote-ref.
     resolved = resolve_base(branch)
-    if "error" in resolved:      # диапазон восстановить нечем — отказ словарём, а не traceback наружу
+    if "error" in resolved:  # диапазон восстановить нечем — отказ словарём, а не traceback наружу
         return {"error": resolved["error"], "stage": stage, "branch": branch}
     commits, leases = _branch_leases(branch, base=resolved["base"])
     svc = None
@@ -2584,50 +3651,87 @@ def integrate(branch: str, dry_run: bool = False, no_coord: bool = False) -> dic
     if not no_coord:
         try:
             from ..coord.service import CoordService
+
             svc = CoordService.from_env()
             lease_targets = svc.targets_for_leases(leases) if leases else {}
         except Exception as exc:
-            return {"error": f"координация недоступна ({sdd.redact_dsn(exc)}) — цели ветки не определить; "
-                             f"--no-coord: merge + validate + коммит без task done/события",
-                    "stage": stage, "branch": branch, "hint": "--no-coord"}
+            return {
+                "error": tr(
+                    "core.taskcmd.integrate.5",
+                    "координация недоступна ({value1}) — цели ветки не определить; --no-coord: merge + validate + коммит "
+                    "без task done/события",
+                    value1=sdd.redact_dsn(exc),
+                ),
+                "stage": stage,
+                "branch": branch,
+                "hint": "--no-coord",
+            }
     targets = sorted(set(lease_targets.values()))
     skipped = [{"lease": lid, "reason": "no_release"} for lid in leases if lid not in lease_targets]
     # Пометки о базе строятся ОДИН раз и едут ОБОИМИ путями: пишущий путь несёт `base_source` и строку,
     # объясняющую человеку, почему счёт может быть завышен, ровно как `--dry-run`.
     base_warns = [{"kind": "base", "target": branch, "detail": w} for w in resolved["warnings"]]
-    base = {"branch": branch, "commits": commits, "leases": leases, "targets": targets, "skipped": skipped,
-            "base_sha": resolved["base"], "base_source": resolved["source"],
-            **({"base_requested": resolved["requested"]} if resolved["requested"] else {}),
-            **({"warnings": base_warns} if base_warns else {})}
+    base = {
+        "branch": branch,
+        "commits": commits,
+        "leases": leases,
+        "targets": targets,
+        "skipped": skipped,
+        "base_sha": resolved["base"],
+        "base_source": resolved["source"],
+        **({"base_requested": resolved["requested"]} if resolved["requested"] else {}),
+        **({"warnings": base_warns} if base_warns else {}),
+    }
     if dry_run:
         checks: dict[str, str] = {}
         completed_targets: set[str] = set()
         if svc is not None:
-            try:   # чтение без побочных эффектов
+            try:  # чтение без побочных эффектов
                 completed_targets = {c["target"] for c in svc.read_state()["completed"]}
             except Exception:
                 pass
             for t in expand_targets(targets, checks_skipped := []):
                 v = release_check(*t.replace("task:", "", 1).split("#", 1), ref=branch)
                 checks[t] = "ok" if v.get("ok") else f"refused: {v.get('error', '?').split(' — ')[0]}"
-            skipped.extend(checks_skipped)   # причины пропуска видны и в предпросмотре, а не только в прогоне
+            skipped.extend(checks_skipped)  # причины пропуска видны и в предпросмотре, а не только в прогоне
         warnings = _warnings_for(svc, targets, completed_targets) if svc is not None else []
-        warnings += base_warns                    # тот же список, что уносит пишущий путь через `base`
+        warnings += base_warns  # тот же список, что уносит пишущий путь через `base`
         warnings += gate_stale_warnings(branch, base=resolved["base"], tip=resolved["tip"], main_name=main_name)
         return {"ok": True, "dry_run": True, **base, "checks": checks, "warnings": warnings}
     # --- merge
     stage = "merge"
-    proc = subprocess.run(["git", "merge", "--no-edit", branch], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", cwd=_rc())
+    proc = subprocess.run(
+        ["git", "merge", "--no-edit", branch],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=_rc(),
+    )
     if proc.returncode != 0:
-        files = [f for f in hooks.git("diff", "--name-only", "--diff-filter=U", check=False, cwd=_rc()).splitlines() if f.strip()]
+        files = [
+            f
+            for f in hooks.git("diff", "--name-only", "--diff-filter=U", check=False, cwd=_rc()).splitlines()
+            if f.strip()
+        ]
         subprocess.run(["git", "merge", "--abort"], capture_output=True, cwd=_rc())
-        return {"error": "conflict", "stage": stage, "branch": branch, "files": files,
-                "detail": (proc.stderr or proc.stdout).strip()[:300]}
+        return {
+            "error": "conflict",
+            "stage": stage,
+            "branch": branch,
+            "files": files,
+            "detail": (proc.stderr or proc.stdout).strip()[:300],
+        }
     merge_commit = hooks.git("rev-parse", "HEAD", cwd=_rc()).strip()
     base["merge_commit"] = merge_commit
-    payload = {"branch": branch, "merge_commit": merge_commit, "commits": commits, "targets": targets,
-               "leases": leases, "skipped": skipped}
+    payload = {
+        "branch": branch,
+        "merge_commit": merge_commit,
+        "commits": commits,
+        "targets": targets,
+        "leases": leases,
+        "skipped": skipped,
+    }
     return _finish(branch, merge_commit, base, payload, svc, no_coord, "ORIG_HEAD..HEAD", main_name=main_name)
 
 
@@ -2651,16 +3755,26 @@ def expand_targets(targets: list[str], skipped: list[dict]) -> list[str]:
             out.append(t)
             continue
         if not t.startswith("spec:"):
-            skipped.append({"target": t, "reason": "цель не task:/spec: — отметки не ставятся"})
+            skipped.append(
+                {
+                    "target": t,
+                    "reason": tr("core.taskcmd.expand_targets.1", "цель не task:/spec: — отметки не ставятся"),
+                }
+            )
             continue
         spec_id = t.split(":", 1)[1]
         d = sdd.SPECS_DIR / spec_id
-        if not (d / "tasks.md").exists():          # тот самый случай, для которого причина и написана
-            skipped.append({"target": t, "reason": "quick spec: sdd approve <id> gate4 руками"})
+        if not (d / "tasks.md").exists():  # тот самый случай, для которого причина и написана
+            skipped.append(
+                {
+                    "target": t,
+                    "reason": tr("core.taskcmd.expand_targets.2", "quick spec: sdd approve <id> gate4 руками"),
+                }
+            )
             continue
         open_ids = [x["id"] for x in sdd.parse_tasks(d) if not x["done"]]
         if not open_ids:
-            skipped.append({"target": t, "reason": "незакрытых задач нет"})
+            skipped.append({"target": t, "reason": tr("core.taskcmd.expand_targets.3", "незакрытых задач нет")})
             continue
         out.extend(f"task:{spec_id}#{i}" for i in open_ids)
     return out
@@ -2700,16 +3814,40 @@ def _gc_line(out: dict) -> str:
     """Одна строка stderr суточного прохода: прошёл он или пропущен, и в обоих случаях — сколько записей `completed`
     ждут влития и возраст старшей. stdout `integrate` — строго один JSON-объект, поэтому строка идёт в stderr."""
     oldest = out.get("completed_oldest_s")
-    tail = (f"ждут влития записей {out.get('completed_pending', 0)}, старшая — "
-            + ("нет" if oldest is None else f"{oldest} с"))
+    tail = tr(
+        "core.taskcmd._gc_line.1", "ждут влития записей {value1}, старшая — ", value1=out.get("completed_pending", 0)
+    ) + (
+        tr("core.taskcmd._gc_line.2", "нет")
+        if oldest is None
+        else tr("core.taskcmd._gc_line.3", "{oldest} с", oldest=oldest)
+    )
     if out.get("ran"):
-        return (f"[info] gc: прошёл — событий снято {out.get('events_deleted', 0)}, записей снято по отметкам "
-                f"{out.get('completed_deleted', 0)}; {tail}")
-    return f"[info] gc: пропущен — суточный проход уже был ({out.get('last_run') or '?'}); {tail}"
+        return tr(
+            "core.taskcmd._gc_line.4",
+            "[info] gc: прошёл — событий снято {value1}, записей снято по отметкам {value2}; {tail}",
+            value1=out.get("events_deleted", 0),
+            value2=out.get("completed_deleted", 0),
+            tail=tail,
+        )
+    return tr(
+        "core.taskcmd._gc_line.5",
+        "[info] gc: пропущен — суточный проход уже был ({value1}); {tail}",
+        value1=out.get("last_run") or "?",
+        tail=tail,
+    )
 
 
-def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_coord: bool, diff_range: str,
-            who: str = "integrator", main_name: str | None = None) -> dict:
+def _finish(
+    branch: str,
+    merge_commit: str,
+    base: dict,
+    payload: dict,
+    svc,
+    no_coord: bool,
+    diff_range: str,
+    who: str = "integrator",
+    main_name: str | None = None,
+) -> dict:
     """Пост-merge половина `sdd integrate` — **один код** для локального пути (после `git merge`) и для джоба CI
     (`--post-merge <sha>`): validate --fix (subprocess, если diff_range затронул
     sddcp/) → task done по сверке Lease: против release(done) (ref = merge-коммит) → строки журнала → один
@@ -2723,48 +3861,78 @@ def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_c
     import sys
 
     from . import hooks
+
     targets, skipped = base["targets"], base["skipped"]
     main_name = main_name or hooks.default_branch(cwd=_rc())
-    head_before = hooks.git("rev-parse", "HEAD", cwd=_rc()).strip()   # merge-коммит (локальный путь) или tip main (повтор джоба)
+    head_before = hooks.git(
+        "rev-parse", "HEAD", cwd=_rc()
+    ).strip()  # merge-коммит (локальный путь) или tip main (повтор джоба)
     # --- validate --fix (merge затронул sddcp/ → subprocess со свежесмерженным кодом)
     stage = "validate"
-    code_changed = bool(hooks.git("diff", "--name-only", diff_range, "--", "sddcp/",
-                                  check=False, cwd=_rc()).strip())
+    code_changed = bool(hooks.git("diff", "--name-only", diff_range, "--", "sddcp/", check=False, cwd=_rc()).strip())
     if code_changed:
-        print("[warn] merge затронул sddcp/ — validate --fix выполняется subprocess'ом (merged code executed)",
-              file=sys.stderr)
-        vp = subprocess.run([sys.executable, "-m", "sddcp", "validate", "--fix"], capture_output=True,
-                            text=True, encoding="utf-8", errors="replace", cwd=_rc())
+        print(
+            tr(
+                "core.taskcmd._finish.1",
+                "[warn] merge затронул sddcp/ — validate --fix выполняется subprocess'ом (merged code executed)",
+            ),
+            file=sys.stderr,
+        )
+        vp = subprocess.run(
+            [sys.executable, "-m", "sddcp", "validate", "--fix"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=_rc(),
+        )
         sys.stderr.write(vp.stdout + vp.stderr)
         rc_validate = vp.returncode
     else:
         from . import validate
+
         with contextlib.redirect_stdout(sys.stderr):
             rc_validate = validate.run(fix=True)
     if rc_validate != 0:
-        return {"error": "validate", "stage": stage, **base,
-                "hint": "git reset --hard ORIG_HEAD — откатывает merge и правки --fix (INDEX); "
-                        "либо исправить и sdd task done руками"}
+        return {
+            "error": "validate",
+            "stage": stage,
+            **base,
+            "hint": tr(
+                "core.taskcmd._finish.2",
+                "git reset --hard ORIG_HEAD — откатывает merge и правки --fix (INDEX); либо исправить и sdd task "
+                "done руками",
+            ),
+        }
     # --- task done по сверке, итоговая строка journal
     stage = "task_done"
     marked: list[str] = []
     already: list[str] = []
-    for t in expand_targets(targets, skipped):
-        out = mark(t.replace("task:", "", 1), ref=merge_commit)
+    # Причины пропусков попадут и в journal, и в общее событие merged.
+    project = languages().project
+    with using(Languages(project, project)):
+        expanded = expand_targets(targets, skipped)
+    for t in expanded:
+        with using(Languages(project, project)):
+            out = mark(t.replace("task:", "", 1), ref=merge_commit)
         if out.get("ok"):
             marked.append(t)
-        elif out.get("reason") == "already":   # второй путь по тому же merge: не дефект, а «уже сделано»
+        elif out.get("reason") == "already":  # второй путь по тому же merge: не дефект, а «уже сделано»
             already.append(t)
             skipped.append({"target": t, "reason": "already_marked"})
-        elif out.get("reason") == "missing":   # строки задачи в tasks.md нет (переименована/удалена) — не «уже сделано»
+        elif out.get("reason") == "missing":  # строки задачи в tasks.md нет (переименована/удалена) — не «уже сделано»
             skipped.append({"target": t, "reason": "missing_in_tasks"})
         else:
             skipped.append({"target": t, "reason": out.get("error", "?").split(" — ")[0]})
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     for spec_id in sorted({t.split(":", 1)[1].split("#", 1)[0] for t in marked}):
         mine = ", ".join(t.split("#", 1)[1] for t in marked if t.startswith(f"task:{spec_id}#"))
-        journal_append(spec_id, sdd.journal_record(who, "integrate", f"integrate {branch} → {main_name}: {mine} "
-                                                                     f"(merge {merge_commit[:7]})", stamp=stamp))
+        journal_append(
+            spec_id,
+            sdd.journal_record(
+                who, "integrate", f"integrate {branch} → {main_name}: {mine} (merge {merge_commit[:7]})", stamp=stamp
+            ),
+        )
     # Долгий след НЕотмеченного. Причина пропуска живёт в поле ответа и исчезает вместе с терминалом,
     # поэтому неотмеченная задача выглядела бы как «так и было».
     # Строка идёт в журнал ТОЙ спеки, к которой относится цель; цели без спеки (`branch:…`)
@@ -2775,12 +3943,18 @@ def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_c
         if not target.startswith(("task:", "spec:")):
             continue
         if item.get("reason") == "already_marked":
-            continue            # это НЕ пропуск: цель отметил прежний проход того же merge-коммита
+            continue  # это НЕ пропуск: цель отметил прежний проход того же merge-коммита
         name = target.split(":", 1)[1]
         unmarked.setdefault(name.split("#", 1)[0], []).append(f"{name} — {item.get('reason') or '?'}")
     for spec_id, rows in sorted(unmarked.items()):
-        tail = (f"НЕ отмечено при влитии {branch} → {main_name} (merge {merge_commit[:7]}): "
-                f"{'; '.join(sorted(rows))}")
+        tail = doc_text(
+            "core.taskcmd._finish.3",
+            "НЕ отмечено при влитии {branch} → {main_name} (merge {value3}): {value4}",
+            branch=branch,
+            main_name=main_name,
+            value3=merge_commit[:7],
+            value4="; ".join(sorted(rows)),
+        )
         # Идемпотентность второго прохода: `journal_append` дедуплицирует по
         # ТОЧНОМУ тексту строки, а в тексте есть метка времени, поэтому повтор дал бы второй абзац и
         # docs-коммит там, где ответ обязан сказать «уже сделано». Сверяем сигнатуру без метки.
@@ -2798,25 +3972,51 @@ def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_c
         msg = f"integrate: {branch} → {main_name} ({outcome})"
         # маркер только на этот вызов: pre-commit пропустит повторный validate (он уже прогнан выше), но не ingest
         env = {**os.environ, "SDD_PRECOMMIT_SKIP": "integrate"}
-        proc = subprocess.run(["git", "commit", "-q", "-m", msg], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", cwd=_rc(), env=env)
+        proc = subprocess.run(
+            ["git", "commit", "-q", "-m", msg],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=_rc(),
+            env=env,
+        )
         if proc.returncode != 0:
             pending = _save_pending(payload)
-            return {"error": "commit", "stage": stage, **base, "pending": pending,
-                    "detail": (proc.stderr or proc.stdout).strip()[:300],
-                    "hint": f"исправить причину и git commit (отметки/journal в рабочей копии); затем "
-                            f"sdd integrate --emit-only {branch}"}
+            return {
+                "error": "commit",
+                "stage": stage,
+                **base,
+                "pending": pending,
+                "detail": (proc.stderr or proc.stdout).strip()[:300],
+                "hint": tr(
+                    "core.taskcmd._finish.4",
+                    "исправить причину и git commit (отметки/journal в рабочей копии); затем sdd integrate "
+                    "--emit-only {branch}",
+                    branch=branch,
+                ),
+            }
     docs_commit = hooks.git("rev-parse", "HEAD", cwd=_rc()).strip()
     result = {"ok": True, **base, "commit": docs_commit if docs_commit != head_before else None}
-    if not marked and docs_commit == head_before:         # три исхода: «сделано» / «нечего делать» / «не смог»
-        result["nothing"] = (f"уже сделано: {', '.join(already)} отмечены раньше (merge {merge_commit[:7]})" if already
-                             else "целей нет: у коммитов ветки нет Lease: с release(done)" if not targets
-                             else "ни одна цель не отмечена (см. skipped)")
+    if not marked and docs_commit == head_before:  # три исхода: «сделано» / «нечего делать» / «не смог»
+        result["nothing"] = (
+            tr(
+                "core.taskcmd._finish.5",
+                "уже сделано: {value1} отмечены раньше (merge {value2})",
+                value1=", ".join(already),
+                value2=merge_commit[:7],
+            )
+            if already
+            else tr("core.taskcmd._finish.6", "целей нет: у коммитов ветки нет Lease: с release(done)")
+            if not targets
+            else tr("core.taskcmd._finish.7", "ни одна цель не отмечена (см. skipped)")
+        )
     if no_coord:
         return {**result, "coord": "skipped", "event": None}
     # сбой координации — поле ошибки шага и строка [warn]; прочее — ошибка программы: pending merged, [ERROR] и проброс.
     # Сделанное выше (docs-коммит, [x], journal) не откатывается
     from ..coord.store import coordination_errors
+
     coord_errors = coordination_errors()
     # --- резерв slug:<id> спек, попавших в main: при серверном влитии локальные хуки
     # не срабатывают, поэтому снимает пост-merge половина тем же отбором; сбой не отменяет сделанного выше
@@ -2824,11 +4024,25 @@ def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_c
         result["slug_released"] = hooks.release_merged_slug_leases(svc)
     except coord_errors as exc:
         result["slug_release_error"] = sdd.redact_dsn(exc)
-        print(f"[warn] slug-lease не сняты ({result['slug_release_error']}) — снимет следующий пост-merge или TTL",
-              file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd._finish.8",
+                "[warn] slug-lease не сняты ({slug_release_error}) — снимет следующий пост-merge или TTL",
+                slug_release_error=result["slug_release_error"],
+            ),
+            file=sys.stderr,
+        )
     except Exception as exc:
-        _post_merge_internal_error(exc, payload, branch, "settle_completed и событие merged не вызывались; completed — до "
-                                                        "факта (следующий пост-merge по отметке, чужой ready с отметкой), slug-lease — следующий пост-merge или TTL")
+        _post_merge_internal_error(
+            exc,
+            payload,
+            branch,
+            tr(
+                "core.taskcmd._finish.9",
+                "settle_completed и событие merged не вызывались; completed — до факта (следующий пост-merge по отметке, "
+                "чужой ready с отметкой), slug-lease — следующий пост-merge или TTL",
+            ),
+        )
         raise
     # --- снятие completed отмеченных целей: факт — [x] в main; тот же SHA, что у
     # merged (свой префикс: один ключ двумя операциями контракт запрещает); повтор по тому же merge — сохранённый ответ
@@ -2837,12 +4051,27 @@ def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_c
             settled = svc.settle_completed(marked, idempotency_key=f"settle:merged:{merge_commit}")
             result["settled"] = list(settled.get("cleared", [])) if isinstance(settled, dict) else []
         except coord_errors as exc:
-            print(f"[warn] completed не снят ({sdd.redact_dsn(exc)}) — снимет следующий пост-merge по отметке или чужой ready с отметкой",
-                  file=sys.stderr)
+            print(
+                tr(
+                    "core.taskcmd._finish.10",
+                    "[warn] completed не снят ({value1}) — снимет следующий пост-merge по отметке или чужой ready с "
+                    "отметкой",
+                    value1=sdd.redact_dsn(exc),
+                ),
+                file=sys.stderr,
+            )
             result["settled"] = None
         except Exception as exc:
-            _post_merge_internal_error(exc, payload, branch, "событие merged не вызывалось; completed — до факта "
-                                                            "(следующий пост-merge по отметке, чужой ready с отметкой)")
+            _post_merge_internal_error(
+                exc,
+                payload,
+                branch,
+                tr(
+                    "core.taskcmd._finish.11",
+                    "событие merged не вызывалось; completed — до факта (следующий пост-merge по отметке, чужой ready с "
+                    "отметкой)",
+                ),
+            )
             raise
     # --- суточный проход сборщика: после снятия записей этого влития и до события merged. Записи читаются и
     # сверяются с main ДО транзакции сборщика, отмеченные снимаются внутри неё — под тем же замком и с той же меткой.
@@ -2855,10 +4084,21 @@ def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_c
         print(_gc_line(gc_out), file=sys.stderr)
     except coord_errors as exc:
         result["gc"] = {"error": sdd.redact_dsn(exc)}
-        print(f"[warn] gc: суточный проход не выполнен ({result['gc']['error']}) — метки нет, следующий integrate "
-              "попробует снова", file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd._finish.12",
+                "[warn] gc: суточный проход не выполнен ({error}) — метки нет, следующий integrate попробует снова",
+                error=result["gc"]["error"],
+            ),
+            file=sys.stderr,
+        )
     except Exception as exc:
-        _post_merge_internal_error(exc, payload, branch, "суточный проход сборщика и событие merged не вызывались")
+        _post_merge_internal_error(
+            exc,
+            payload,
+            branch,
+            tr("core.taskcmd._finish.13", "суточный проход сборщика и событие merged не вызывались"),
+        )
         raise
     # --- слив следа: место выбрано тем же критерием «уже пишет В КООРДИНАЦИЮ», что и claim/release. Здесь,
     # а не в предусловии `integrate`, потому что `--dry-run` возвращается раньше `_finish` и публиковать не
@@ -2874,8 +4114,13 @@ def _finish(branch: str, merge_commit: str, base: dict, payload: dict, svc, no_c
         return {**result, "event": {"cursor": ev.get("cursor")}}
     except coord_errors as exc:
         pending = _save_pending(payload)
-        return {**result, "event": None, "event_error": sdd.redact_dsn(exc), "pending": pending,
-                "retry": f"sdd integrate --emit-only {branch}"}
+        return {
+            **result,
+            "event": None,
+            "event_error": sdd.redact_dsn(exc),
+            "pending": pending,
+            "retry": f"sdd integrate --emit-only {branch}",
+        }
     except Exception as exc:
         _post_merge_internal_error(exc, payload, branch, "")
         raise
@@ -2886,11 +4131,26 @@ def _post_merge_internal_error(exc: BaseException, payload: dict, branch: str, s
     pending события merged (`--emit-only` повторит его) и печатается одна строка [ERROR] с тем, что дальше не сделано.
     Ошибка записи pending исходную не маскирует — вторая строка [warn], исключение пробрасывает вызывающий."""
     pending = _save_pending(payload)
-    print(f"[ERROR] пост-merge: внутренняя ошибка ({type(exc).__name__}: {sdd.redact_dsn(exc)}), не сбой координации — "
-          f"событие merged: sdd integrate --emit-only {branch}" + (f"; {skipped}" if skipped else ""), file=sys.stderr)
+    print(
+        tr(
+            "core.taskcmd._post_merge_internal_error.1",
+            "[ERROR] пост-merge: внутренняя ошибка ({value1}: {value2}), не сбой координации — событие merged: sdd "
+            "integrate --emit-only {branch}",
+            value1=type(exc).__name__,
+            value2=sdd.redact_dsn(exc),
+            branch=branch,
+        )
+        + (f"; {skipped}" if skipped else ""),
+        file=sys.stderr,
+    )
     if pending is None:
-        print("[warn] pending события merged не записан (.sdd/pending-merged-<sha>.json) — исходная ошибка выше",
-              file=sys.stderr)
+        print(
+            tr(
+                "core.taskcmd._post_merge_internal_error.2",
+                "[warn] pending события merged не записан (.sdd/pending-merged-<sha>.json) — исходная ошибка выше",
+            ),
+            file=sys.stderr,
+        )
 
 
 def _would_mark(target: str, ref: str) -> dict:
@@ -2899,7 +4159,11 @@ def _would_mark(target: str, ref: str) -> dict:
     spec_id, task_id = target.replace("task:", "", 1).split("#", 1)
     path = sdd.SPECS_DIR / spec_id / "tasks.md"
     if not path.exists():
-        return {"reason": f"{spec_id}: tasks.md отсутствует (quick-спека?)"}
+        return {
+            "reason": tr(
+                "core.taskcmd._would_mark.1", "{spec_id}: tasks.md отсутствует (quick-спека?)", spec_id=spec_id
+            )
+        }
     text = sdd.norm(sdd.read_text(path))
     if re.search(rf"^\s*- \[x\]\s+{re.escape(task_id)}\s", text, re.M):
         return {"reason": "already_marked"}
@@ -2925,47 +4189,105 @@ def post_merge(merge_commit: str, branch: str | None = None, no_coord: bool = Fa
     import subprocess
 
     from . import hooks
+
     stage = "precondition"
     try:
         sha = hooks.git("rev-parse", "--verify", "--quiet", f"{merge_commit}^{{commit}}", cwd=_rc()).strip()
     except Exception as exc:
-        return {"error": f"коммит '{merge_commit}' не найден ({exc})", "stage": stage}
+        return {
+            "error": tr(
+                "core.taskcmd.post_merge.1",
+                "коммит '{merge_commit}' не найден ({exc})",
+                merge_commit=merge_commit,
+                exc=exc,
+            ),
+            "stage": stage,
+        }
     parents = hooks.git("log", "-1", "--format=%P", sha, cwd=_rc()).split()
     if len(parents) < 2:
-        return {"error": f"не merge-коммит: у {sha[:7]} один родитель — нужен merge-коммит "
-                         f"(настройки проекта: merge_method=merge, squash_option=never)",
-                "stage": stage, "not_merge": True, "merge_commit": sha}
+        return {
+            "error": tr(
+                "core.taskcmd.post_merge.2",
+                "не merge-коммит: у {value1} один родитель — нужен merge-коммит (настройки проекта: merge_method=merge, "
+                "squash_option=never)",
+                value1=sha[:7],
+            ),
+            "stage": stage,
+            "not_merge": True,
+            "merge_commit": sha,
+        }
     head = hooks.git("rev-parse", "HEAD", cwd=_rc()).strip()
     # чекаут — на merge-коммите или на его потомке: повтор джоба по тому же merge видит main с docs-коммитом первого
     # прохода (задача уже [x]) и обязан ответить «уже сделано», а не отметить второй раз
-    if subprocess.run(["git", "merge-base", "--is-ancestor", sha, head], capture_output=True, cwd=_rc()).returncode != 0:
-        return {"error": f"--post-merge выполняется на merge-коммите или его потомке: HEAD {head[:7]} не содержит "
-                         f"{sha[:7]} (git checkout {sha[:7]} или tip main после него)",
-                "stage": stage, "merge_commit": sha}
-    if not dry_run and hooks.git("status", "--porcelain", cwd=_rc()).strip():   # --dry-run не пишет — как у integrate
-        return {"error": "рабочее дерево не чистое — закоммитьте или уберите изменения", "stage": stage, "merge_commit": sha}
+    if (
+        subprocess.run(["git", "merge-base", "--is-ancestor", sha, head], capture_output=True, cwd=_rc()).returncode
+        != 0
+    ):
+        return {
+            "error": tr(
+                "core.taskcmd.post_merge.3",
+                "--post-merge выполняется на merge-коммите или его потомке: HEAD {value1} не содержит {value2} (git "
+                "checkout {value3} или tip main после него)",
+                value1=head[:7],
+                value2=sha[:7],
+                value3=sha[:7],
+            ),
+            "stage": stage,
+            "merge_commit": sha,
+        }
+    if not dry_run and hooks.git("status", "--porcelain", cwd=_rc()).strip():  # --dry-run не пишет — как у integrate
+        return {
+            "error": tr(
+                "core.taskcmd.post_merge.4",
+                "рабочее дерево не чистое — закоммитьте или уберите изменения",
+            ),
+            "stage": stage,
+            "merge_commit": sha,
+        }
     p1, p2 = parents[0], parents[1]
     if branch is None:
         m = MERGE_SUBJECT_RE.search(hooks.git("log", "-1", "--format=%s", sha, cwd=_rc()))
         branch = m.group(1) if m else f"merge:{sha[:7]}"
-    commits, leases = _branch_leases(branch, rng=f"{p1}..{p2}")   # второй родитель — ветка
+    commits, leases = _branch_leases(branch, rng=f"{p1}..{p2}")  # второй родитель — ветка
     svc = None
     lease_targets: dict[str, str] = {}
     if not no_coord:
         try:
             from ..coord.service import CoordService
+
             svc = CoordService.from_env()
             lease_targets = svc.targets_for_leases(leases) if leases else {}
         except Exception as exc:
-            return {"error": f"координация недоступна ({sdd.redact_dsn(exc)}) — цели merge не определить",
-                    "stage": stage, "branch": branch, "merge_commit": sha}
+            return {
+                "error": tr(
+                    "core.taskcmd.post_merge.5",
+                    "координация недоступна ({value1}) — цели merge не определить",
+                    value1=sdd.redact_dsn(exc),
+                ),
+                "stage": stage,
+                "branch": branch,
+                "merge_commit": sha,
+            }
     targets = sorted(set(lease_targets.values()))
     skipped = [{"lease": lid, "reason": "no_release"} for lid in leases if lid not in lease_targets]
-    base = {"branch": branch, "commits": commits, "leases": leases, "targets": targets, "skipped": skipped,
-            "merge_commit": sha, "post_merge": True}
-    payload = {"branch": branch, "merge_commit": sha, "commits": commits, "targets": targets,
-               "leases": leases, "skipped": skipped}
-    if dry_run:   # ни validate --fix, ни mark, ни journal, ни коммита, ни settle, ни события
+    base = {
+        "branch": branch,
+        "commits": commits,
+        "leases": leases,
+        "targets": targets,
+        "skipped": skipped,
+        "merge_commit": sha,
+        "post_merge": True,
+    }
+    payload = {
+        "branch": branch,
+        "merge_commit": sha,
+        "commits": commits,
+        "targets": targets,
+        "leases": leases,
+        "skipped": skipped,
+    }
+    if dry_run:  # ни validate --fix, ни mark, ни journal, ни коммита, ни settle, ни события
         would: list[str] = []
         # Уровень подтверждения доходит и до предпросмотра: единственный путь через `_would_mark` — этот,
         # поэтому уровень собирается здесь и назван в ответе (`integrate --dry-run` зовёт `release_check` напрямую).
@@ -2980,49 +4302,84 @@ def post_merge(merge_commit: str, branch: str | None = None, no_coord: bool = Fa
                 skipped.append({"target": t, "reason": v["reason"]})
         warnings: list = []
         if svc is not None:
-            try:   # чтение без побочных эффектов
+            try:  # чтение без побочных эффектов
                 done_targets = {c["target"] for c in svc.read_state()["completed"]}
                 warnings = _warnings_for(svc, targets, done_targets)
             except Exception:
                 warnings = []
         slug: dict = {}
-        if svc is not None:   # тот же отбор, что у настоящего прохода, без release
+        if svc is not None:  # тот же отбор, что у настоящего прохода, без release
             try:
                 slug = {"would_release_slug": hooks.release_merged_slug_leases(svc, dry_run=True)}
             except Exception as exc:
                 slug = {"would_release_slug": None, "slug_release_error": sdd.redact_dsn(exc)}
-        return {"ok": True, "dry_run": True, **base, "would_mark": would, "would_level": would_level,
-                "warnings": warnings, **slug, **({"coord": "skipped"} if no_coord else {})}
+        return {
+            "ok": True,
+            "dry_run": True,
+            **base,
+            "would_mark": would,
+            "would_level": would_level,
+            "warnings": warnings,
+            **slug,
+            **({"coord": "skipped"} if no_coord else {}),
+        }
     proc = subprocess.run(["git", "diff", "--quiet", p1, sha, "--", "sddcp/"], capture_output=True, cwd=_rc())
     # автор строки журнала — тот, кто сделал шаг: джоб CI (ci/<pipeline>), не «integrator»
     who = f"ci/{os.environ['CI_PIPELINE_ID']}" if os.environ.get("CI_PIPELINE_ID") else "post-merge"
-    return _finish(branch, sha, base, payload, svc, no_coord, f"{p1}..{sha}" if proc.returncode else f"{sha}..{sha}",
-                   who=who)
+    return _finish(
+        branch, sha, base, payload, svc, no_coord, f"{p1}..{sha}" if proc.returncode else f"{sha}..{sha}", who=who
+    )
 
 
 def run_integrate(args) -> int:
     import json
     import sys
+
     sdd.setup_stdout()
     bad = incompatible_flags("integrate", args)
-    if bad:   # rc 2 и у not_merge — различаются полем incompatible
-        print(json.dumps({"error": f"флаги несовместимы: {'; '.join(bad)}", "incompatible": bad}, ensure_ascii=False, indent=2))
+    if bad:  # rc 2 и у not_merge — различаются полем incompatible
+        print(
+            json.dumps(
+                {
+                    "error": tr(
+                        "core.taskcmd.run_integrate.1",
+                        "флаги несовместимы: {value1}",
+                        value1="; ".join(bad),
+                    ),
+                    "incompatible": bad,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 2
     if getattr(args, "post_merge", None):
         out = post_merge(args.post_merge, getattr(args, "branch", None), args.no_coord, args.dry_run)
     elif not getattr(args, "branch", None):
-        out = {"error": "нужна ветка: sdd integrate <branch> — или sdd integrate --post-merge <sha> после merge в GitLab"}
+        out = {
+            "error": tr(
+                "core.taskcmd.run_integrate.2",
+                "нужна ветка: sdd integrate <branch> — или sdd integrate --post-merge <sha> после merge в GitLab",
+            )
+        }
     else:
         out = emit_only(args.branch) if args.emit_only else integrate(args.branch, args.dry_run, args.no_coord)
-    print(json.dumps(out, ensure_ascii=False, indent=2))              # stdout — строго один JSON-объект
+    print(json.dumps(out, ensure_ascii=False, indent=2))  # stdout — строго один JSON-объект
     # Пометки — в stderr, той же строкой, что у остальных команд: JSON на stdout остаётся единственным
     # объектом. `warnings[]` идёт в stderr на всех путях, включая --dry-run, а не только в JSON.
     for w in out.get("warnings", []):
         print(f"[warn] {w['kind']}: {w['target']} — {w['detail']}", file=sys.stderr)
     if "error" in out:
-        return 2 if out.get("not_merge") else 1                       # 2 — вход не merge-коммит
+        return 2 if out.get("not_merge") else 1  # 2 — вход не merge-коммит
     if out.get("ok") and out.get("event") is None and not out.get("dry_run") and out.get("coord") != "skipped":
-        print(f"[warn] событие merged не опубликовано: {out.get('event_error')} — повторите: {out.get('retry')}",
-              file=sys.stderr)
-        return 3                                                      # успех без сигнала — retry-код
+        print(
+            tr(
+                "core.taskcmd.run_integrate.3",
+                "[warn] событие merged не опубликовано: {value1} — повторите: {value2}",
+                value1=out.get("event_error"),
+                value2=out.get("retry"),
+            ),
+            file=sys.stderr,
+        )
+        return 3  # успех без сигнала — retry-код
     return 0

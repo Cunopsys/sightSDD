@@ -1,8 +1,10 @@
 # Конфигурация проекта для CLI `sdd`. Секреты — только из окружения (SDD_COORD_DSN и т.п.).
 [project]
 name = "{{PROJECT}}"       # namespace: имя графа и проект координации
+lang = "ru"
 
 [gates]
+done_text_since = "start"
 mode = "approvals"         # approvals — записи `sdd approve` в SDD/approvals/; mr — гейт = смерженный MR (CODEOWNERS), approvals/ не ведётся
 # Проект, перешедший с approvals на mr, объявляет границу: гейты до неё держали записи approvals/, и их приёмку
 # задним числом не перепроверяют. Значение — полный sha последнего коммита до перехода (`sdd validate` подскажет).

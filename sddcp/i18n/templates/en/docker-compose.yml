@@ -1,0 +1,46 @@
+# Team infrastructure for the knowledge graph and coordination store.
+# Both services bind to loopback only. Use a reverse proxy or VPN and passwords for a shared server.
+#
+#   docker compose up -d
+#   sdd coord init && sdd test conformance   # Set up the schema and test the contract on a live database.
+#   sdd graph enable && sdd graph ingest      # Only a checkout with writes enabled can build the graph from SDD files.
+#
+# Set host ports in .env (COORD_PORT, GRAPH_PORT, GRAPH_UI_PORT). Container ports stay fixed.
+# In sdd.toml, match the port in [coord] dsn to COORD_PORT and [graph] port to GRAPH_PORT.
+# For a generated project, rerun sdd init to do this. Before overwriting any files,
+# read “Is a host port in use?” in the project's README.md.
+services:
+  falkordb:
+    # Pin the version. The 4.20.x C-to-Rust transition can introduce regressions between patches.
+    image: falkordb/falkordb:v4.20.4
+    container_name: {{PROJECT}}-graph-db
+    ports:
+      - "127.0.0.1:${GRAPH_PORT:-6379}:6379"
+      - "127.0.0.1:${GRAPH_UI_PORT:-3000}:3000"   # FalkorDB Browser
+    volumes:
+      - falkor-data:/var/lib/falkordb/data
+    restart: unless-stopped
+
+  coord-db:
+    # Store coordination state (claims, leases, seq, events) transactionally.
+    # The graph is derived and stays in FalkorDB.
+    image: postgres:18-alpine
+    container_name: {{PROJECT}}-coord-db
+    environment:
+      POSTGRES_USER: sdd
+      POSTGRES_PASSWORD: ${COORD_PASSWORD:-sdd}
+      POSTGRES_DB: sdd_coord
+    ports:
+      - "127.0.0.1:${COORD_PORT:-5432}:5432"
+    volumes:
+      - coord-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sdd -d sdd_coord"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  falkor-data:
+  coord-data:

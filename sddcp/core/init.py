@@ -9,17 +9,20 @@ CI, хуки) и документацию контракта/схемы граф
 По умолчанию вендорит пакет `sddcp/` — `python -m sddcp …` работает без установки;
 `--no-vendor` — полагаться на установленный `sdd`.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-from . import prereq
+from ..i18n import doc_text, languages, tr
+from . import common, prereq, template
 
 PKG = Path(__file__).resolve().parent.parent
 TEMPLATE = PKG / "template"
@@ -65,6 +68,8 @@ def _tree_items(src: Path, dst: Path):
         if any(part in ("__pycache__", ".ruff_cache", ".pytest_cache") for part in rel.parts):
             continue
         parts = [("." + x[4:]) if x.startswith("dot.") else x for x in rel.parts]
+        if src == template.TEMPLATE and p.is_file():
+            p = template.localized_file(rel, languages().project)
         yield p, Path(*parts).as_posix(), dst.joinpath(*parts)
 
 
@@ -92,7 +97,15 @@ PORT_VARS = ("COORD_PORT", "GRAPH_PORT", "GRAPH_UI_PORT")
 # README.md — блок «Старт» называет те же числа, что подсказка `init`, и после согласования портов он обязан называть
 # порты ЭТОГО проекта, а не умолчания.
 PORT_FILES = (".env", "sdd.toml", "docker-compose.yml", "README.md")
-ENV_PORTS_COMMENT = "# Порты стенда этого проекта — сторона хоста в docker-compose.yml; те же числа init пишет в sdd.toml.\n"
+
+
+def env_ports_comment() -> str:
+    return doc_text(
+        "core.init.module.1",
+        "# Порты стенда этого проекта — сторона хоста в docker-compose.yml; те же числа init пишет в sdd.toml.\n",
+    )
+
+
 _ENV_PORT_RE = re.compile(r"^\s*(?:export\s+)?(COORD_PORT|GRAPH_PORT|GRAPH_UI_PORT)\s*=(.*)$")
 _QUOTED_RE = re.compile(r"""^(["'])(.*?)\1(?:\s+#.*)?$""")
 
@@ -111,17 +124,34 @@ def _port_value(raw: str, var: str, where: str) -> int:
     elif not text.startswith(("'", '"')):
         text = re.split(r"\s+#", raw, maxsplit=1)[0].strip()
     if not text:
-        raise PortError(f"{var} в {where}: пустое значение. Compose подставит порт по умолчанию. "
-                        "Для init удалите строку или задайте число от 1 до 65535.")
+        raise PortError(
+            tr(
+                "core.init._port_value.1",
+                "{var} в {where}: пустое значение. Compose подставит порт по умолчанию. Для init удалите строку или "
+                "задайте число от 1 до 65535.",
+                var=var,
+                where=where,
+            )
+        )
     if not re.fullmatch(r"\d{1,5}", text) or not 1 <= int(text) <= 65535:
-        raise PortError(f"{var} в {where}: {raw.strip()!r} — не номер порта (целое от 1 до 65535)")
+        raise PortError(
+            tr(
+                "core.init._port_value.2",
+                "{var} в {where}: {value3!r} — не номер порта (целое от 1 до 65535)",
+                var=var,
+                where=where,
+                value3=raw.strip(),
+            )
+        )
     return int(text)
 
 
 def _env_ports(path: Path) -> dict[str, int]:
     """Порты из `.env`: только строки-присваивания трёх переменных; последнее присваивание старше (как у оболочки)."""
     out: dict[str, int] = {}
-    message = "Не удалось прочитать порты из .env. Сохраните файл в UTF-8 и повторите init."
+    message = tr(
+        "core.init._env_ports.1", "Не удалось прочитать порты из .env. Сохраните файл в UTF-8 и повторите init."
+    )
     try:
         text = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
@@ -158,6 +188,7 @@ def _stand_key_ports(dst: Path, needed: tuple[str, ...] = PORT_VARS, *, warn_inv
     команды, и проект, переключённый на сервер, отдал бы стенду порты сервера."""
     from . import common as sdd
     from .template import STAND_KEYS, STAND_SECTION
+
     try:
         cfg = sdd.parse_config_text((dst / "sdd.toml").read_text(encoding="utf-8-sig"))
     except Exception:
@@ -172,10 +203,23 @@ def _stand_key_ports(dst: Path, needed: tuple[str, ...] = PORT_VARS, *, warn_inv
             continue
         value = stand[key]
         if type(value) is not int or not 1 <= value <= 65535:
-            message = f"{var} в sdd.toml [{STAND_SECTION}] {key}: задайте целое число от 1 до 65535 без кавычек."
+            message = tr(
+                "core.init._stand_key_ports.1",
+                "{var} в sdd.toml [{STAND_SECTION}] {key}: задайте целое число от 1 до 65535 без кавычек.",
+                var=var,
+                STAND_SECTION=STAND_SECTION,
+                key=key,
+            )
             if not warn_invalid:
                 raise PortError(message)
-            print(f"[warn] --force пропустил файл с неверным портом. {message}", file=sys.stderr)
+            print(
+                tr(
+                    "core.init._stand_key_ports.2",
+                    "[warn] --force пропустил файл с неверным портом. {message}",
+                    message=message,
+                ),
+                file=sys.stderr,
+            )
             continue
         out[var] = value
     return out
@@ -189,15 +233,26 @@ def _committed_ports(dst: Path, needed: tuple[str, ...] = PORT_VARS) -> dict[str
     переменной и обоих мест, а не тихий выбор. Переменная, которую задаёт `.env`, сюда не приходит: расхождение по
     ней ответ не меняет. `dsn` с ключом не сверяется: он вправе смотреть на сервер команды."""
     from .template import STAND_KEYS, STAND_SECTION
+
     keyed = _stand_key_ports(dst, needed)
     compose = _compose_ports(dst)
     out: dict[str, int] = {}
     for var in needed:
         if var in keyed:
             if var in compose and compose[var] != keyed[var]:
-                raise PortError(f"{var}: в sdd.toml [{STAND_SECTION}] {STAND_KEYS[var]} = {keyed[var]}, а умолчание "
-                                f"docker-compose.yml — {compose[var]}; закоммиченные места расходятся — поправьте "
-                                f"одно из них (или задайте {var} в .env) и повторите")
+                raise PortError(
+                    tr(
+                        "core.init._committed_ports.1",
+                        "{var}: в sdd.toml [{STAND_SECTION}] {value3} = {value4}, а умолчание docker-compose.yml — "
+                        "{value5}; закоммиченные места расходятся — поправьте одно из них (или задайте {var} в .env) и "
+                        "повторите",
+                        var=var,
+                        STAND_SECTION=STAND_SECTION,
+                        value3=STAND_KEYS[var],
+                        value4=keyed[var],
+                        value5=compose[var],
+                    )
+                )
             out[var] = keyed[var]
         elif var in compose:
             out[var] = compose[var]
@@ -218,13 +273,25 @@ def _skipped_port_drift(dst: Path, skipped: list[str], ports: dict[str, int]) ->
     """Места портов в файлах, которые этот запуск ПРОПУСТИЛ как существующие (`--force`) и в которых числа не те,
     что ответил ответчик: подсказка назовёт ответ, а файл держит другое — это говорится, а не умалчивается."""
     from .template import STAND_KEYS, STAND_SECTION
+
     found: list[tuple[str, str, int]] = []
     if "sdd.toml" in skipped:
         keyed = _stand_key_ports(dst, warn_invalid=True)
         found += [(var, f"sdd.toml [{STAND_SECTION}] {STAND_KEYS[var]}", n) for var, n in keyed.items()]
     if "docker-compose.yml" in skipped:
         found += [(var, "docker-compose.yml", n) for var, n in _compose_ports(dst).items()]
-    return [f"{var}: {where} = {n}, а ответ — {ports[var]}" for var, where, n in found if n != ports[var]]
+    return [
+        tr(
+            "core.init._skipped_port_drift.1",
+            "{var}: {where} = {n}, а ответ — {value4}",
+            var=var,
+            where=where,
+            n=n,
+            value4=ports[var],
+        )
+        for var, where, n in found
+        if n != ports[var]
+    ]
 
 
 def stand_ports(dst: Path, overwrite: bool) -> dict[str, int]:
@@ -237,6 +304,7 @@ def stand_ports(dst: Path, overwrite: bool) -> dict[str, int]:
       стоят в его `sdd.toml` и рендере, а не откатывается к умолчаниям.
     Значение не число, расхождение закоммиченных мест по нужной переменной — `PortError` с именем переменной."""
     from .template import PROJECT_STAND_PORTS
+
     env_file = dst / ".env"
     env = _env_ports(env_file) if env_file.is_file() else None
     out: dict[str, int] = {}
@@ -257,8 +325,16 @@ def stand_ports(dst: Path, overwrite: bool) -> dict[str, int]:
 def _sub_once(text: str, pattern: str, repl: str, rel_posix: str, what: str) -> str:
     new, n = re.subn(pattern, repl, text, flags=re.M)
     if n != 1:
-        raise RuntimeError(f"{rel_posix}: место порта «{what}» найдено {n} раз, а не один — шаблон разошёлся с "
-                           f"записью портов (core/init.py, _with_ports)")
+        raise RuntimeError(
+            tr(
+                "core.init._sub_once.1",
+                "{rel_posix}: место порта «{what}» найдено {n} раз, а не один — шаблон разошёлся с записью портов "
+                "(core/init.py, _with_ports)",
+                rel_posix=rel_posix,
+                what=what,
+                n=n,
+            )
+        )
     return new
 
 
@@ -267,31 +343,57 @@ def _with_ports(rel_posix: str, data: bytes, ports: dict[str, int]) -> bytes:
     для сверки сохранённого `.env`. Каждое место обязано найтись ровно один раз: тихая замена ничего на ничего
     оставила бы проект на портах шаблона."""
     from .template import STAND_KEYS
+
     text = data.decode("utf-8")
     if rel_posix == ".env":
         # Записывается только `.env` из шаблона (существующий `--overwrite` не трогает), а шаблонный портов не
         # несёт — блок дописывается. Порт в шаблоне значил бы второй источник чисел: отказ, а не молчание.
         present = [var for var in PORT_VARS if re.search(rf"(?m)^\s*(?:export\s+)?{var}\s*=", text)]
         if present:
-            raise RuntimeError(f".env шаблона уже несёт {', '.join(present)} — второй источник портов стенда")
+            raise RuntimeError(
+                tr(
+                    "core.init._with_ports.1",
+                    ".env шаблона уже несёт {value1} — второй источник портов стенда",
+                    value1=", ".join(present),
+                )
+            )
         if text and not text.endswith("\n"):
             text += "\n"
-        text += ENV_PORTS_COMMENT + "".join(f"{var}={ports[var]}\n" for var in PORT_VARS)
+        text += env_ports_comment() + "".join(f"{var}={ports[var]}\n" for var in PORT_VARS)
     elif rel_posix == "sdd.toml":
-        text = _sub_once(text, r'^(dsn = "[^"\n]*@127\.0\.0\.1:)\d+(/)', rf"\g<1>{ports['COORD_PORT']}\g<2>",
-                         rel_posix, "[coord] dsn")
+        text = _sub_once(
+            text,
+            r'^(dsn = "[^"\n]*@127\.0\.0\.1:)\d+(/)',
+            rf"\g<1>{ports['COORD_PORT']}\g<2>",
+            rel_posix,
+            "[coord] dsn",
+        )
         text = _sub_once(text, r"^(port = )\d+", rf"\g<1>{ports['GRAPH_PORT']}", rel_posix, "[graph] port")
         for var, key in STAND_KEYS.items():
             text = _sub_once(text, rf"^({key} = )\d+", rf"\g<1>{ports[var]}", rel_posix, f"[stand] {key}")
     elif rel_posix == "docker-compose.yml":
         for var in PORT_VARS:
-            text = _sub_once(text, r"\$\{" + var + r":-\d+\}", "${" + var + f":-{ports[var]}" + "}", rel_posix,
-                             "${" + var + ":-…}")
+            text = _sub_once(
+                text, r"\$\{" + var + r":-\d+\}", "${" + var + f":-{ports[var]}" + "}", rel_posix, "${" + var + ":-…}"
+            )
     elif rel_posix == "README.md":
-        text = _sub_once(text, r"(\[coord\] dsn порт )\d+(, \[graph\] port = )\d+",
-                         rf"\g<1>{ports['COORD_PORT']}\g<2>{ports['GRAPH_PORT']}", rel_posix, "«Старт»: [coord] dsn порт")
-        text = _sub_once(text, r"COORD_PORT=\d+, GRAPH_PORT=\d+, GRAPH_UI_PORT=\d+",
-                         ", ".join(f"{var}={ports[var]}" for var in PORT_VARS), rel_posix, "«Старт»: порты стенда")
+        text = _sub_once(
+            text,
+            r"(\[coord\] dsn (?:порт|port) )\d+(, \[graph\] port = )\d+",
+            rf"\g<1>{ports['COORD_PORT']}\g<2>{ports['GRAPH_PORT']}",
+            rel_posix,
+            tr(
+                "core.init._with_ports.3",
+                "«Старт»: [coord] dsn порт",
+            ),
+        )
+        text = _sub_once(
+            text,
+            r"COORD_PORT=\d+, GRAPH_PORT=\d+, GRAPH_UI_PORT=\d+",
+            ", ".join(f"{var}={ports[var]}" for var in PORT_VARS),
+            rel_posix,
+            tr("core.init._with_ports.4", "«Старт»: порты стенда"),
+        )
     return text.encode("utf-8")
 
 
@@ -331,8 +433,9 @@ def _reads_differently(target: Path, p: Path, rel_posix: str, project: str, owne
     return now != expected
 
 
-def edits_at_risk(src: Path, dst: Path, project: str, owner: str | None,
-                  vendor: bool = True, ports: dict[str, int] | None = None) -> list[str]:
+def edits_at_risk(
+    src: Path, dst: Path, project: str, owner: str | None, vendor: bool = True, ports: dict[str, int] | None = None
+) -> list[str]:
     """Файлы проекта, которые `--overwrite` перезапишет С ПОТЕРЕЙ правок: их содержимое отличается от
     того, что `init` ЗАПИШЕТ — с постобработкой, а не с одним рендером шаблона.
 
@@ -377,7 +480,7 @@ def edits_at_risk(src: Path, dst: Path, project: str, owner: str | None,
             if p.is_dir() or not target.exists():
                 continue
             if rel_posix in KEEP_ON_OVERWRITE:
-                continue                 # его не перезапишут — называть потерю было бы ложью
+                continue  # его не перезапишут — называть потерю было бы ложью
             pred = predicted / rel_posix
             try:
                 current = target.read_bytes()
@@ -386,26 +489,39 @@ def edits_at_risk(src: Path, dst: Path, project: str, owner: str | None,
                 at_risk.append(rel_posix)
                 continue
             if new is None:
-                if current.strip():          # init удалит файл: непустое содержимое и есть потеря
+                if current.strip():  # init удалит файл: непустое содержимое и есть потеря
                     at_risk.append(rel_posix)
                 continue
             if current != new:
                 was = previous / rel_posix if previous is not None and rel_posix in PORT_FILES else None
                 if was is not None and was.exists() and current == was.read_bytes():
-                    continue                 # отличается только портами, которые init записал сам
+                    continue  # отличается только портами, которые init записал сам
                 at_risk.append(rel_posix)
         return at_risk
-    except Exception as exc:                 # предсказание не получено — говорим это, а не «потерь нет»
-        existing = [rel for q, rel, target in _tree_items(src, dst)
-                    if not q.is_dir() and target.exists()]
-        return [f"(предсказание не получено: {type(exc).__name__}: {exc})"] + existing
+    except Exception as exc:  # предсказание не получено — говорим это, а не «потерь нет»
+        existing = [rel for q, rel, target in _tree_items(src, dst) if not q.is_dir() and target.exists()]
+        return [
+            tr(
+                "core.init.edits_at_risk.1",
+                "(предсказание не получено: {value1}: {exc})",
+                value1=type(exc).__name__,
+                exc=exc,
+            )
+        ] + existing
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _copy_tree(src: Path, dst: Path, project: str, overwrite: bool, skipped: list[str],
-               overwritten: list[str], owner: str | None = None,
-               kept: list[str] | None = None) -> set[str]:
+def _copy_tree(
+    src: Path,
+    dst: Path,
+    project: str,
+    overwrite: bool,
+    skipped: list[str],
+    overwritten: list[str],
+    owner: str | None = None,
+    kept: list[str] | None = None,
+) -> set[str]:
     """Отдаёт МНОЖЕСТВО записанных путей (posix от корня проекта), а не одно число.
 
     Постобработке `--no-vendor` нужно знать, какие файлы записал ИМЕННО ЭТОТ запуск: пользовательские
@@ -423,14 +539,15 @@ def _copy_tree(src: Path, dst: Path, project: str, overwrite: bool, skipped: lis
             continue
         if target.exists():
             if not overwrite:
-                skipped.append(rel_posix); continue
+                skipped.append(rel_posix)
+                continue
             if rel_posix in KEEP_ON_OVERWRITE:
                 # Называется только РАСХОЖДЕНИЕ: файл, совпавший с тем, что записала бы перезапись,
                 # ничего не потерял, и строка о нём была бы шумом, который приучает пропускать
                 # предупреждение.
                 if kept is not None and _reads_differently(target, p, rel_posix, project, owner):
                     kept.append(rel_posix)
-                continue                 # не записан — значит и не в `written`: постобработка его не тронет
+                continue  # не записан — значит и не в `written`: постобработка его не тронет
             overwritten.append(rel_posix)
         target.parent.mkdir(parents=True, exist_ok=True)
         if p.suffix in TEXT_SUFFIXES:
@@ -445,12 +562,13 @@ def _pin_creating_platform(toml: Path, dst: Path) -> str | None:
     """`sdd init --no-vendor`: проект будет исполнять внешний `sdd` — в `[platform] rev` пишется ревизия создавшей платформы,
     если она внешний чекаут; иначе блок `[platform]` шаблона остаётся закомментированным."""
     from . import common as sdd
+
     state = sdd.platform_state(pkg_dir=PKG, repo=dst, cfg={})
     if state["placement"] != "external" or not state.get("rev"):
         return None
     try:
         sdd.set_platform_pin(toml, state["rev"])
-    except (OSError, ValueError):                    # sdd.toml не шаблонный (--force поверх своего) — пин не пишется
+    except (OSError, ValueError):  # sdd.toml не шаблонный (--force поверх своего) — пин не пишется
         return None
     return state["rev"]
 
@@ -480,8 +598,9 @@ def _write_mcp_command(mcp: Path, vendor: bool) -> str:
     return command
 
 
-def _postprocess(dst: Path, vendor: bool, written: set[str], state_repo: Path,
-                 ports: dict[str, int]) -> tuple[str | None, str | None]:
+def _postprocess(
+    dst: Path, vendor: bool, written: set[str], state_repo: Path, ports: dict[str, int]
+) -> tuple[str | None, str | None]:
     """Шаги, которые `init` делает ПОСЛЕ записи дерева. → (пин платформы | None, команда MCP | None).
 
     Вынесено из `init_project` ради `edits_at_risk`: он предсказывает содержимое пробным прогоном и обязан
@@ -506,17 +625,23 @@ def _postprocess(dst: Path, vendor: bool, written: set[str], state_repo: Path,
     if not vendor:
         if "pyproject.toml" in written:
             (dst / "pyproject.toml").unlink(missing_ok=True)
-        toml = dst / "sdd.toml"   # sddcp/ не вендорен — «вендоренный инструмент не код» не про этот проект
+        toml = dst / "sdd.toml"  # sddcp/ не вендорен — «вендоренный инструмент не код» не про этот проект
         if "sdd.toml" in written:
             text = toml.read_text(encoding="utf-8")
             toml.write_text(re.sub(EXEMPT_LINE_RE, "", text), encoding="utf-8", newline="\n")
-            pinned = _pin_creating_platform(toml, state_repo)   # вендоренный проект пин не пишет
+            pinned = _pin_creating_platform(toml, state_repo)  # вендоренный проект пин не пишет
     mcp_command = _write_mcp_command(dst / ".mcp.json", vendor) if ".mcp.json" in written else None
     return pinned, mcp_command
 
 
-def init_project(name: str, target: str | None = None, vendor: bool = True, force: bool = False,
-                 overwrite: bool = False, owner: str | None = None) -> dict:
+def init_project(
+    name: str,
+    target: str | None = None,
+    vendor: bool = True,
+    force: bool = False,
+    overwrite: bool = False,
+    owner: str | None = None,
+) -> dict:
     """`owner` ОБЯЗАТЕЛЕН: без владельца документов проекта правило «владелец не гейтит сам себя»
     охраняет не того. Брать его из `git config user.name` нельзя:
     в момент `init` git-репозитория проекта ещё НЕ существует (его создаёт шаг ПОСЛЕ подсказки),
@@ -525,17 +650,58 @@ def init_project(name: str, target: str | None = None, vendor: bool = True, forc
     считает незаполненный `{{OWNER}}` отсутствием владельца, и `owner_of` молча доходит до
     фолбэка «автор первого коммита» — то есть владельцем становится тот, кто сделал init-коммит."""
     if not NAME_RE.match(name):
-        return {"error": f"имя '{name}': строчные латинские буквы, цифры, дефисы"}
+        return {
+            "error": tr("core.init.init_project.1", "имя '{name}': строчные латинские буквы, цифры, дефисы", name=name)
+        }
     if not (owner or "").strip():
-        return {"error": "не задан owner: документы проекта (конституция, архитектура, реестр) "
-                         "без владельца выглядят как документы без владельца, и правило «владелец "
-                         "не гейтит сам себя» после этого охраняет не того — "
-                         "sdd init <name> --owner <имя, которым вы коммитите>"}
+        return {
+            "error": tr(
+                "core.init.init_project.2",
+                "не задан owner: документы проекта (конституция, архитектура, реестр) без владельца выглядят как "
+                "документы без владельца, и правило «владелец не гейтит сам себя» после этого охраняет не того — sdd "
+                "init <name> --owner <имя, которым вы коммитите>",
+            )
+        }
     if not TEMPLATE.exists():
-        return {"error": f"шаблон не найден: {TEMPLATE} (пакет собран без template/)"}
+        return {
+            "error": tr(
+                "core.init.init_project.3",
+                "шаблон не найден: {TEMPLATE} (пакет собран без template/)",
+                TEMPLATE=TEMPLATE,
+            )
+        }
+    lang = languages().project
+    required = ("AGENTS.md", "SDD/AGENTS.md", "SDD/PROMPT.md")
+    if lang == "en":
+        required += ("sdd.toml", "README.md")
+    for rel in required:
+        if not (template.TRANSLATIONS / lang / rel).is_file() or not (template.TEMPLATE / rel).is_file():
+            return {
+                "error": tr(
+                    "core.init.incomplete",
+                    "Неполная установка. Отсутствует шаблон {lang} для {rel}. Переустановите пакет.",
+                    lang=lang,
+                    rel=rel,
+                )
+            }
     dst = Path(target or name).resolve()
+    if common.find_root(dst, exact=True) == dst:
+        return {
+            "error": tr(
+                "core.init.flat",
+                "В {dst} уже есть specs/ и profiles/ рядом с AGENTS.md. Вложенная папка SDD/ скроет "
+                "текущие спецификации. Продолжайте работу без init или укажите другой --target.",
+                dst=dst,
+            )
+        }
     if dst.exists() and any(dst.iterdir()) and not (force or overwrite):
-        return {"error": f"{dst} не пуст — --force дополнит отсутствующими файлами, --overwrite перезапишет существующие"}
+        return {
+            "error": tr(
+                "core.init.init_project.4",
+                "{dst} не пуст — --force дополнит отсутствующими файлами, --overwrite перезапишет существующие",
+                dst=dst,
+            )
+        }
     # Порты стенда — до любой записи: значение не число или расхождение закоммиченных мест — отказ с именем
     # переменной, а не полузаписанный проект.
     try:
@@ -543,25 +709,40 @@ def init_project(name: str, target: str | None = None, vendor: bool = True, forc
     except PortError as exc:
         return {"error": str(exc)}
     dst.mkdir(parents=True, exist_ok=True)
-    skipped: list[str] = []; overwritten: list[str] = []
+    skipped: list[str] = []
+    overwritten: list[str] = []
     # Потери называются ДО записи, а не после: иначе человек узнаёт о них, когда возвращать уже нечего.
     # Печать здесь, в библиотеке, по той же причине — ответ команды печатается уже после копирования.
     would_lose = edits_at_risk(TEMPLATE, dst, name, owner, vendor, ports=ports) if overwrite else []
     if would_lose:
         # Текст называет ПОТЕРЮ, а не «отличие от шаблонных»: отличие от шаблона — негодный прокси, потому
         # что постобработанный файл отличается от шаблонного всегда.
-        print(f"[warn] --overwrite перезапишет файлы с правками, которые будут потеряны "
-              f"({len(would_lose)}): {', '.join(would_lose)}", file=sys.stderr)
+        print(
+            tr(
+                "core.init.init_project.5",
+                "[warn] --overwrite перезапишет файлы с правками, которые будут потеряны ({len}): {value2}",
+                len=len(would_lose),
+                value2=", ".join(would_lose),
+            ),
+            file=sys.stderr,
+        )
     kept: list[str] = []
     written = _copy_tree(TEMPLATE, dst, name, overwrite, skipped, overwritten, owner=owner, kept=kept)
     if kept:
         # Молчание здесь запрещено отдельно от потерь: человек просил ПЕРЕЗАПИСАТЬ, и файл, оставшийся
         # прежним, он вправе узнать по имени — иначе «обновил шаблон» будет значить разное для разных
         # файлов без всякого следа.
-        print(f"[warn] --overwrite сохранил файлы, которые нечем восстановить — они вне git "
-              f"({len(kept)}): {', '.join(kept)}. Нужно шаблонное значение — удалите файл и повторите",
-              file=sys.stderr)
-    files = len(written)                  # ответ команды и печать остаются числом
+        print(
+            tr(
+                "core.init.init_project.6",
+                "[warn] --overwrite сохранил файлы, которые нечем восстановить — они вне git ({len}): {value2}. Нужно "
+                "шаблонное значение — удалите файл и повторите",
+                len=len(kept),
+                value2=", ".join(kept),
+            ),
+            file=sys.stderr,
+        )
+    files = len(written)  # ответ команды и печать остаются числом
     pinned = None
     # Запуск ИЗНУТРИ проекта его же пакетом: `PKG` и есть `dst/sddcp`, и копия пакета самого в себя упала бы
     # `shutil.Error` на середине, оставив проект полузаписанным. У перенимающего другого `sdd` нет — повторный
@@ -569,8 +750,7 @@ def init_project(name: str, target: str | None = None, vendor: bool = True, forc
     own = dst / "sddcp"
     runs_itself = own.is_dir() and _same_dir(PKG, own)
     if vendor and not runs_itself and (overwrite or not own.exists()):
-        shutil.copytree(PKG, own, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(PKG, own, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         _normalize_lf(own)
     elif vendor and not overwrite:
         skipped.append("sddcp/")
@@ -582,16 +762,35 @@ def init_project(name: str, target: str | None = None, vendor: bool = True, forc
     if drift:
         # `--force` не трогает существующие файлы, и порт в них может быть не тем, что ответил ответчик (и что
         # назовёт подсказка): молчание здесь дало бы стенд на одних портах, а CLI — на других.
-        print(f"[warn] порты стенда в пропущенных файлах расходятся с ответом ({len(drift)}): {'; '.join(drift)}. "
-              f"Согласует повторный init с --target . --overwrite из каталога проекта: он возьмёт числа из .env", file=sys.stderr)
+        print(
+            tr(
+                "core.init.init_project.7",
+                "[warn] порты стенда в пропущенных файлах расходятся с ответом ({len}): {value2}. Согласует повторный "
+                "init с --target . --overwrite из каталога проекта: он возьмёт числа из .env",
+                len=len(drift),
+                value2="; ".join(drift),
+            ),
+            file=sys.stderr,
+        )
     for hook in (dst / "githooks").iterdir():
         try:
             hook.chmod(0o755)
         except Exception:
             pass
-    return {"project": name, "dir": str(dst), "files": files, "vendored": vendor,
-            "skipped": skipped, "overwritten": overwritten, "would_lose": would_lose, "kept": kept,
-            "pinned": pinned, "mcp_command": mcp_command, "ports": ports, "port_drift": drift}
+    return {
+        "project": name,
+        "dir": str(dst),
+        "files": files,
+        "vendored": vendor,
+        "skipped": skipped,
+        "overwritten": overwritten,
+        "would_lose": would_lose,
+        "kept": kept,
+        "pinned": pinned,
+        "mcp_command": mcp_command,
+        "ports": ports,
+        "port_drift": drift,
+    }
 
 
 def gate_step_hint(project: Path) -> str:
@@ -603,43 +802,68 @@ def gate_step_hint(project: Path) -> str:
     обещать режим, которого может не быть.
     """
     from . import common as sdd
+
     mode = "approvals"
     cfg = project / "sdd.toml"
     try:
-        mode = str((sdd.parse_config_text(cfg.read_text(encoding="utf-8"))
-                    .get("gates", {}) or {}).get("mode", "approvals")).lower()
+        mode = str(
+            (sdd.parse_config_text(cfg.read_text(encoding="utf-8")).get("gates", {}) or {}).get("mode", "approvals")
+        ).lower()
     except Exception:
         pass
     if mode == "mr":
         # Команду `sdd approve` режим `mr` отвергает, поэтому называть её здесь нельзя: рецепт — в навыке,
         # который говорит про ОБА режима, и он приезжает в проект вместе с шаблоном.
-        return "гейт = смерженный MR: рецепт в навыке SDD/skills/gate-in-mr.md"
-    return "sdd approve prd --by <имя> (в одиночку — с --self)"
+        return tr("core.init.gate_step_hint.1", "гейт = смерженный MR: рецепт в навыке SDD/skills/gate-in-mr.md")
+    return tr("core.init.gate_step_hint.2", "sdd approve prd --by <имя> (в одиночку — с --self)")
 
 
 def run(args) -> int:
-    missing = prereq.problem()   # проект, созданный там, где хуки работать не смогут, — молчаливая поломка
+    missing = prereq.problem()  # проект, созданный там, где хуки работать не смогут, — молчаливая поломка
     if missing:
         print(f"[ERROR] {missing}")
         return 1
-    out = init_project(args.name, args.target, not args.no_vendor, args.force, args.overwrite,
-                       owner=getattr(args, "owner", None))
+    out = init_project(
+        args.name, args.target, not args.no_vendor, args.force, args.overwrite, owner=getattr(args, "owner", None)
+    )
     if "error" in out:
         print(f"[ERROR] {out['error']}")
         return 1
     for f in out["skipped"]:
-        print(f"  пропущен (существует): {f}")
+        print(tr("core.init.run.1", "  пропущен (существует): {f}", f=f))
     for f in out["overwritten"]:
-        print(f"  перезаписан: {f}")
+        print(tr("core.init.run.2", "  перезаписан: {f}", f=f))
     cmd = "python -m sddcp" if out["vendored"] else "sdd"
     if out["mcp_command"] not in (None, "python", "sdd"):
         # `python` в PATH не нашёлся, поэтому в .mcp.json записан точный путь интерпретатора: он верен на
         # ЭТОЙ машине и не переносится на вторую — файл под git, и второму участнику строку править.
-        print(f"  .mcp.json: записан путь интерпретатора {out['mcp_command']} — `python` в PATH не найден; "
-              f"на другой машине строку command придётся заменить своим путём")
-    print(f"Проект '{out['project']}' создан: {out['dir']} ({out['files']} файлов"
-          f"{', пакет sddcp вендорен' if out['vendored'] else ''})")
-    install = 'pip install -e ".[all]"   # в отдельном venv: в окружении, где стоит платформа, снимает её установку (README.md, «Какой sdd исполняется»); без установки — python -m sddcp …' if out["vendored"] else "sdd version"
+        print(
+            tr(
+                "core.init.run.3",
+                "  .mcp.json: записан путь интерпретатора {mcp_command} — `python` в PATH не найден; на другой машине "
+                "строку command придётся заменить своим путём",
+                mcp_command=out["mcp_command"],
+            )
+        )
+    print(
+        tr(
+            "core.init.run.4",
+            "Проект '{project}' создан: {dir} ({files} файлов{value4})",
+            project=out["project"],
+            dir=out["dir"],
+            files=out["files"],
+            value4=tr("core.init.vendored", ", пакет sddcp вендорен") if out["vendored"] else "",
+        )
+    )
+    install = (
+        tr(
+            "core.init.run.5",
+            'pip install -e ".[all]"   # в отдельном venv: в окружении, где стоит платформа, снимает её установку '
+            "(README.md, «Какой sdd исполняется»); без установки — python -m sddcp …",
+        )
+        if out["vendored"]
+        else "sdd version"
+    )
     # Шаг гейта называется по режиму СОЗДАННОГО проекта, а режим читается из его же `sdd.toml` — того,
     # который init только что записал в out['dir'].
     # `sdd.gates_mode()` здесь был бы неверен в точности: он отвечает про ОКРУЖАЮЩИЙ репозиторий —
@@ -648,39 +872,96 @@ def run(args) -> int:
     # Числа портов — ответ того же ответчика, что записал их в проект: подсказка называет состояние проекта.
     # Фраза о своих портах стоит ВЫШЕ защитной цепочки `&&`, а цепочка остаётся одной строкой.
     p = out["ports"]
-    print(f"""Дальше:
-  cd {out['dir']}
-  git init -b main && {prereq.HOOKS_PATH_FIX} && git config merge.ours.driver true
-  git add --chmod=+x githooks/*     # exec-бит хуков в индексе (Windows его не хранит)
-  {install}
-  # Для каждого проекта откройте отдельную оболочку. Смена каталога не сбрасывает переменные окружения.
-  # координация и граф — один из двух путей; CLI .env сам не читает, переменные — из окружения оболочки:
-  # (а) командный контур: в .env — COORD_PASSWORD и FALKOR_PASSWORD контура, затем
-  set -a; . ./.env; set +a && {cmd} coord init
-  # (б) соло-стенд из docker-compose.yml: править ничего не нужно — поставляемый sdd.toml уже на нём
-  #     ([coord] dsn порт {p['COORD_PORT']}, [graph] port = {p['GRAPH_PORT']}, строки password нет), и .env приехал рядом
-  # Порты стенда этого проекта свои и меняются тремя переменными .env: COORD_PORT={p['COORD_PORT']}, GRAPH_PORT={p['GRAPH_PORT']}, GRAPH_UI_PORT={p['GRAPH_UI_PORT']}; после их правки повторный init с --target . --overwrite из каталога проекта переносит числа в sdd.toml, docker-compose.yml и README.md (команда целиком — README.md, абзац «Порт на хосте занят?»)
-  set -a; . ./.env; set +a && docker compose up -d && {cmd} coord init --wait 60 && {cmd} test conformance
-  # PowerShell вместо `set -a; . ./.env; set +a` — тот же файл и тот же набор переменных:
-  #   Get-Content .env | ForEach-Object {{ if ($_ -match '^ *([^#=]+)=(.*)$') {{ Set-Item "Env:$($Matches[1].Trim())" $Matches[2].Trim() }} }}
-  # метка записи графа для этого каталога (.sdd/graph-enabled, вне git); снять — {cmd} graph disable
-  {cmd} graph enable
-  # MCP-серверам (sdd-graph, sdd-coord) нужен COORD_PASSWORD В ОКРУЖЕНИИ: панель IDE не наследует экспорты
-  # вашей оболочки — задайте переменные там, где их увидит панель (.claude/settings.local.json, он в .gitignore).
-  # CODEOWNERS: замените @root на реальные логины GitLab — владельца продукта и техлида. Это аккаунты
-  # GitLab: пространство имён другое, чем у владельца документов, и подставлять одно вместо другого нельзя.
-  {cmd} validate
-  # В новом проекте сделайте первый коммит с трейлером spec: none по инструкции в README.md.
-  PRD-ядро → {gate_step}; затем SDD/PROMPT.md агенту → GATE 1.""")
+    print(
+        tr(
+            "core.init.run.6",
+            "Дальше:\n"
+            "  cd {dir}\n"
+            "  git init -b main && {HOOKS_PATH_FIX} && git config merge.ours.driver true\n"
+            "  git add --chmod=+x githooks/*     # exec-бит хуков в индексе (Windows его не хранит)\n"
+            "  {install}\n"
+            "  # Для каждого проекта откройте отдельную оболочку. Смена каталога не сбрасывает переменные окружения.\n"
+            "  # координация и граф — один из двух путей; CLI .env сам не читает, переменные — из окружения оболочки:\n"
+            "  # (а) командный контур: в .env — COORD_PASSWORD и FALKOR_PASSWORD контура, затем\n"
+            "  set -a; . ./.env; set +a && {cmd} coord init\n"
+            "  # (б) соло-стенд из docker-compose.yml: править ничего не нужно — поставляемый sdd.toml уже на нём\n"
+            "  #     ([coord] dsn порт {COORD_PORT}, [graph] port = {GRAPH_PORT}, строки password нет), и .env приехал "
+            "рядом\n"
+            "  # Порты стенда этого проекта свои и меняются тремя переменными .env: COORD_PORT={COORD_PORT}, "
+            "GRAPH_PORT={GRAPH_PORT}, GRAPH_UI_PORT={GRAPH_UI_PORT}; после их правки повторный init с --target . "
+            "--overwrite из каталога проекта переносит числа в sdd.toml, docker-compose.yml и README.md (команда целиком "
+            "— README.md, абзац «Порт на хосте занят?»)\n"
+            "  set -a; . ./.env; set +a && docker compose up -d && {cmd} coord init --wait 60 && {cmd} test conformance\n"
+            "  # PowerShell вместо `set -a; . ./.env; set +a` — тот же файл и тот же набор переменных:\n"
+            "  #   Get-Content .env | ForEach-Object {{ if ($_ -match '^ *([^#=]+)=(.*)$') {{ Set-Item "
+            '"Env:$($Matches[1].Trim())" $Matches[2].Trim() }} }}\n'
+            "  # метка записи графа для этого каталога (.sdd/graph-enabled, вне git); снять — {cmd} graph disable\n"
+            "  {cmd} graph enable\n"
+            "  # MCP-серверам (sdd-graph, sdd-coord) нужен COORD_PASSWORD В ОКРУЖЕНИИ: панель IDE не наследует экспорты\n"
+            "  # вашей оболочки — задайте переменные там, где их увидит панель (.claude/settings.local.json, он в "
+            ".gitignore).\n"
+            "  # CODEOWNERS: замените @root на реальные логины GitLab — владельца продукта и техлида. Это аккаунты\n"
+            "  # GitLab: пространство имён другое, чем у владельца документов, и подставлять одно вместо другого нельзя.\n"
+            "  {cmd} validate\n"
+            "  # В новом проекте сделайте первый коммит с трейлером spec: none по инструкции в README.md.\n"
+            "  PRD-ядро → {gate_step}; затем SDD/PROMPT.md агенту → GATE 1.",
+            dir=shlex.quote(out["dir"]),
+            HOOKS_PATH_FIX=prereq.HOOKS_PATH_FIX,
+            install=install,
+            cmd=cmd,
+            COORD_PORT=p["COORD_PORT"],
+            GRAPH_PORT=p["GRAPH_PORT"],
+            GRAPH_UI_PORT=p["GRAPH_UI_PORT"],
+            gate_step=gate_step,
+        )
+    )
     return 0
 
 
 def register(sub) -> None:
-    p = sub.add_parser("init", help="новый проект из чистого шаблона: sdd init <name> [--target DIR]")
-    p.add_argument("name", help="имя проекта (a-z, 0-9, дефисы) — namespace графа и координации")
-    p.add_argument("--owner", help="владелец документов проекта — имя, которым вы КОММИТИТЕ (git user.name либо локальная часть e-mail): по нему гейты отличают автора от ревьюера. Обязателен: без него конституция, архитектура и реестр остаются без владельца")
-    p.add_argument("--target", help="каталог (по умолчанию ./<name>)")
-    p.add_argument("--no-vendor", action="store_true", help="не копировать пакет sddcp (использовать установленный sdd)")
-    p.add_argument("--force", action="store_true", help="дополнить непустой каталог только отсутствующими файлами")
-    p.add_argument("--overwrite", action="store_true", help="перезаписать существующие файлы шаблона (список печатается)")
+    p = sub.add_parser(
+        "init", help=tr("core.init.register.1", "новый проект из чистого шаблона: sdd init <name> [--target DIR]")
+    )
+    p.add_argument(
+        "name", help=tr("core.init.register.2", "имя проекта (a-z, 0-9, дефисы) — namespace графа и координации")
+    )
+    p.add_argument(
+        "--owner",
+        help=tr(
+            "core.init.register.3",
+            "владелец документов проекта — имя, которым вы КОММИТИТЕ (git user.name либо локальная часть e-mail): по "
+            "нему гейты отличают автора от ревьюера. Обязателен: без него конституция, архитектура и реестр остаются без "
+            "владельца",
+        ),
+    )
+    p.add_argument(
+        "--lang",
+        choices=("ru", "en"),
+        help=tr(
+            "core.init.lang",
+            "язык документов (новый проект — en, существующий — язык проекта)",
+        ),
+    )
+    p.add_argument("--target", help=tr("core.init.register.4", "каталог (по умолчанию ./<name>)"))
+    p.add_argument(
+        "--no-vendor",
+        action="store_true",
+        help=tr(
+            "core.init.register.5",
+            "не копировать пакет sddcp (использовать установленный sdd)",
+        ),
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help=tr("core.init.register.6", "дополнить непустой каталог только отсутствующими файлами"),
+    )
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help=tr(
+            "core.init.register.7",
+            "перезаписать существующие файлы шаблона (список печатается)",
+        ),
+    )
     p.set_defaults(func=run)

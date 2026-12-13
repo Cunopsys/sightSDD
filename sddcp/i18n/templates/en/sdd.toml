@@ -1,0 +1,48 @@
+# Project settings for the sdd CLI. Supply secrets through the environment (SDD_COORD_DSN, etc.).
+[project]
+name = "{{PROJECT}}"       # Namespace for the graph and coordination.
+lang = "en"
+
+[gates]
+done_text_since = "start"
+mode = "approvals"         # approvals records sdd approve in SDD/approvals/. In mr mode a merged MR is the gate (CODEOWNERS), with no approvals/ records.
+# When switching from approvals to mr, record the boundary so gates accepted under approvals/
+# keep their original approvals. Use the full SHA of the last commit before the switch (see sdd validate).
+# legacy_until = "<full SHA of the last commit before switching to mr>"
+
+[graph]
+host = "127.0.0.1"         # The IPv6 loopback ::1 used by localhost can be slower.
+port = 6379                # Local stack from this project's docker-compose.yml.
+# Only a checkout with graph writes enabled can write the graph (run sdd graph enable).
+# The .sdd/graph-enabled file stays outside Git.
+# The local stack in docker-compose.yml requires no password. Leave the password key out.
+# A reference to an unset variable would leave the graph unconfigured.
+# For a shared team server, replace host and port above with the three settings below.
+# Use your server's hostname and supply FALKOR_PASSWORD in the environment. The example uses the standard port.
+# host = "team-server.example"
+# port = 6379
+# password = "${FALKOR_PASSWORD}"
+
+[coord]
+dsn = "postgresql://sdd:${COORD_PASSWORD}@127.0.0.1:5432/sdd_coord"   # Local stack from docker-compose.yml with a password reference.
+# sdd init puts COORD_PASSWORD in the adjacent .env file, matching the Compose default.
+# If the variable is missing, coordination stays unconfigured to prevent a silent switch to another server.
+# For a shared team server, use the following DSN instead. Replace the sample hostname as needed.
+# dsn = "postgresql://sdd:${COORD_PASSWORD}@team-server.example:5432/sdd_coord"
+lease_ttl = 900
+
+[stand]                    # Host ports for this project's local stack (docker-compose.yml), set by sdd init.
+coord_port = 5432          # Matches COORD_PORT in .env and the port in [coord] dsn.
+graph_port = 6379          # Matches GRAPH_PORT in .env and [graph] port.
+graph_ui_port = 3000       # Matches GRAPH_UI_PORT in .env (FalkorDB Browser).
+
+[hooks]
+exempt_prefixes = ["sddcp/"]   # Vendored tooling is exempt from the project code rule. commit-msg allows it without spec:.
+require_lease = true           # Project code commits require a Lease: <uuid> trailer. commit-msg and CI commit-range check it.
+                               # Code includes tests/, githooks/ and docs/. SDD/, root configs and exempt_prefixes are excluded. Outside a task, use spec: none. Set false to relax the lease rule.
+# For custom process docs, set doc_prefixes = ["SDD/", "docs/"] in [hooks] to exempt these directories from spec:/Lease:. Default is SDD/ only.
+
+# [platform]                   # Pin an external sdd installation to a platform revision.
+# rev = "<sha>"                # For an editable platform checkout outside the project, sdd and hooks warn about a
+# enforce = false              # revision mismatch or a checkout that is behind. With true, pre-commit and commit-msg refuse.
+#                              # Use sdd version --pin to record the current revision and sdd version to inspect it.

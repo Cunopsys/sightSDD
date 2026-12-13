@@ -11,12 +11,15 @@
 Результат пишется в файл, путь к которому даёт `SDD_TEST_STATUS_FILE`: через stdout его передавать
 нельзя — это ровно тот канал, который тест и загрязняет.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import sys
 import unittest
+
+from .i18n import Languages, tr, using
 
 STATUS_ENV = "SDD_TEST_STATUS_FILE"
 # Ноль собранных тестов — не «красно» (1) и не «не запустился» (2): свой код, чтобы родитель и читатель
@@ -37,10 +40,19 @@ _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 # меняет или удаляет. `dir_fd` важен: на Linux `shutil.rmtree` удаляет по дескриптору каталога, и событие несёт
 # ГОЛОЕ имя — без каталога оно разрешилось бы от текущего, то есть от корня проекта, и уборка временного каталога
 # читалась бы как запись в дерево.
-_PATH_EVENTS = {"os.remove": ((0, 1),), "os.rmdir": ((0, 1),), "os.truncate": ((0, None),),
-                "os.chmod": ((0, 2),), "os.rename": ((0, 2), (1, 3)), "os.symlink": ((1, 2),),
-                "os.link": ((1, 3),), "shutil.copyfile": ((1, None),), "shutil.copytree": ((1, None),),
-                "shutil.rmtree": ((0, 1),), "shutil.move": ((0, None), (1, None))}
+_PATH_EVENTS = {
+    "os.remove": ((0, 1),),
+    "os.rmdir": ((0, 1),),
+    "os.truncate": ((0, None),),
+    "os.chmod": ((0, 2),),
+    "os.rename": ((0, 2), (1, 3)),
+    "os.symlink": ((1, 2),),
+    "os.link": ((1, 3),),
+    "shutil.copyfile": ((1, None),),
+    "shutil.copytree": ((1, None),),
+    "shutil.rmtree": ((0, 1),),
+    "shutil.move": ((0, None), (1, None)),
+}
 
 
 def _resolve(path, dir_fd) -> str | None:
@@ -67,7 +79,7 @@ class TreeGuard:
     def __init__(self, root: str):
         self.root_real = os.path.realpath(root)
         self.root = os.path.normcase(self.root_real)
-        self.current = "<сбор набора>"
+        self.current = tr("testrun.__init__.1", "<сбор набора>")
         self.refused: list[tuple[str, str]] = []
 
     def inside(self, path) -> str | None:
@@ -88,22 +100,34 @@ class TreeGuard:
     def __call__(self, event: str, args: tuple) -> None:
         if event == "open":
             path, mode, flags = args
-            writing = (any(c in mode for c in "wax+") if isinstance(mode, str)
-                       else isinstance(flags, int) and bool(flags & _WRITE_FLAGS))
+            writing = (
+                any(c in mode for c in "wax+")
+                if isinstance(mode, str)
+                else isinstance(flags, int) and bool(flags & _WRITE_FLAGS)
+            )
             targets = (path,) if writing else ()
         elif event == "os.mkdir":
             # Каталог, который уже есть, не создаётся: `mkdir(exist_ok=True)` на нём — не запись.
             made = _resolve(args[0], args[2] if len(args) > 2 else None)
             targets = () if made is None or os.path.isdir(made) else (made,)
         else:
-            targets = tuple(_resolve(args[i], args[fd] if fd is not None and fd < len(args) else None)
-                            for i, fd in _PATH_EVENTS.get(event, ()) if i < len(args))
+            targets = tuple(
+                _resolve(args[i], args[fd] if fd is not None and fd < len(args) else None)
+                for i, fd in _PATH_EVENTS.get(event, ())
+                if i < len(args)
+            )
         for target in targets:
             rel = self.inside(target)
             if rel is not None:
                 self.refused.append((self.current, rel))
-                raise PermissionError(f"тест пишет в дерево проекта: {rel} — прогон `sdd test unit` не меняет "
-                                      f"рабочее дерево; пишите во временный каталог теста")
+                raise PermissionError(
+                    tr(
+                        "testrun.__call__.1",
+                        "тест пишет в дерево проекта: {rel} — прогон `sdd test unit` не меняет рабочее дерево; пишите во "
+                        "временный каталог теста",
+                        rel=rel,
+                    )
+                )
 
 
 _GUARD: TreeGuard | None = None
@@ -145,7 +169,7 @@ def make_result_class(all_ids: list[str], status_path: str = "", guard: TreeGuar
             self.statuses: dict[str, str] = {}
 
         def startTest(self, test):
-            if guard is not None:          # отказ записи в дерево приписывается тесту, который идёт
+            if guard is not None:  # отказ записи в дерево приписывается тесту, который идёт
                 guard.current = test.id()
             super().startTest(test)
 
@@ -168,7 +192,7 @@ def make_result_class(all_ids: list[str], status_path: str = "", guard: TreeGuar
             # чем не совпал и ПОТЕРЯЛСЯ — частично пропущенный тест записался бы как `passed`.
             if not isinstance(test, unittest.TestCase):
                 tid = test.id()
-                owner = tid[tid.index(" (") + 2:-1] if " (" in tid and tid.endswith(")") else tid
+                owner = tid[tid.index(" (") + 2 : -1] if " (" in tid and tid.endswith(")") else tid
                 for i in all_ids:
                     if i == owner or i.startswith(owner + "."):
                         self._worst(i, status)
@@ -216,8 +240,15 @@ def make_result_class(all_ids: list[str], status_path: str = "", guard: TreeGuar
 
         def stopTestRun(self):
             super().stopTestRun()
-            _dump(status_path, {"ids": all_ids, "statuses": self.statuses, "complete": True,
-                                "tree_writes": [list(w) for w in guard.refused] if guard is not None else []})
+            _dump(
+                status_path,
+                {
+                    "ids": all_ids,
+                    "statuses": self.statuses,
+                    "complete": True,
+                    "tree_writes": [list(w) for w in guard.refused] if guard is not None else [],
+                },
+            )
 
     return RecordingResult
 
@@ -230,7 +261,9 @@ def main(argv: list[str]) -> int:
     start, top, pattern = argv[0], argv[1], argv[2]
     # Страж ставится ДО сбора набора: импорт модуля тестов тоже может писать в дерево.
     guard = install_tree_guard(top) if os.environ.pop(TREE_GUARD_ENV, "") == "1" else None
-    suite = unittest.defaultTestLoader.discover(start, pattern=pattern, top_level_dir=top)
+    # Тесты выбирают язык сами. Личный язык запускающего относится к сообщениям раннера.
+    with using(Languages("ru", "ru")):
+        suite = unittest.defaultTestLoader.discover(start, pattern=pattern, top_level_dir=top)
     all_ids = [t.id() for t in _iter_tests(suite)]
     if not all_ids:
         # Пустой набор НЕ прогоняется: `wasSuccessful()` на нём истинен, и `Ran 0 tests`, rc 0 неотличим
@@ -238,15 +271,29 @@ def main(argv: list[str]) -> int:
         # ФАЙЛОВ). Файл исходов пишется ЗАВЕРШЁННЫМ с пустым составом: родитель отличает «пусто» от «снят
         # посреди прогона».
         _dump(status_path, {"ids": [], "statuses": {}, "complete": True})
-        print(f"собрано тестов: 0 (маска `{pattern}`, каталог {start})", flush=True)
+        print(
+            tr(
+                "testrun.main.1", "собрано тестов: 0 (маска `{pattern}`, каталог {start})", pattern=pattern, start=start
+            ),
+            flush=True,
+        )
         return NO_TESTS_RC
     runner = unittest.TextTestRunner(verbosity=2, resultclass=make_result_class(all_ids, status_path, guard))
-    result = runner.run(suite)
+    with using(Languages("ru", "ru")):
+        result = runner.run(suite)
     if guard is not None and guard.refused:
         # Итогом, поимённо: тест мог поймать `PermissionError` и пройти, но запись он пытался сделать —
         # прогон красен независимо от исхода самого теста.
-        print(f"\nзапись в дерево проекта отказана ({len(guard.refused)}): прогон `sdd test unit` не меняет "
-              f"рабочее дерево — перенесите запись во временный каталог теста", flush=True)
+        print(
+            tr(
+                "testrun.main.2",
+                "\n"
+                "запись в дерево проекта отказана ({len}): прогон `sdd test unit` не меняет рабочее дерево — перенесите "
+                "запись во временный каталог теста",
+                len=len(guard.refused),
+            ),
+            flush=True,
+        )
         for test_id, rel in guard.refused:
             print(f"  {test_id} → {rel}", flush=True)
         return 1
@@ -254,4 +301,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    display = sys.argv[4] if len(sys.argv) > 4 else "ru"
+    with using(Languages("ru", display)):
+        sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.pyc
+
+# Generate the graph snapshot with sdd graph snapshot and keep it outside version control.
+docs/graph-snapshot.html
+
+# Personal notes are private and exempt from review.
+SDD/memory/personal/*
+!SDD/memory/personal/README.md
+
+# Single-writer lock files
+*.lock
+
+
+# Package build output
+*.egg-info/
+build/
+dist/
+
+# Local sdd CLI state, including session identity
+.sdd/
+
+# Tool caches
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.sdd/pending-merged-*.json
+# GitLab Runner stores its pip cache in the job worktree (.gitlab-ci.yml cache.paths).
+# Ignore it to keep the tree clean for sdd integrate.
+.pip-cache/
+
+# Keep environment settings for Compose and the shell (passwords and host ports) out of Git.
+.env
+
+# An IDE panel may not inherit shell exports. Store session variables, including server
+# passwords, in this local file and keep it out of git add -A.
+.claude/settings.local.json

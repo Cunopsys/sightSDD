@@ -3,6 +3,7 @@
 unit — stdlib unittest по `tests/unit` (без БД/docker); conformance — контракт на живой Postgres;
 e2e — сценарий двух агентов (bash); ci-local — джобы `.gitlab-ci.yml` в контейнере Linux (docker).
 """
+
 from __future__ import annotations
 
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from . import testrun
 from .core import common as sdd
+from .i18n import languages, tr
 
 # Переменные живого контура: unit и `sdd test unit` их не видят — иначе тест, открывающий координацию по DSN
 # машины, ходил бы в живой контур, а набор при этом оставался зелёным.
@@ -59,6 +61,7 @@ def dirty_outside_spec_dirs() -> list:
     и отчёт свидетельствовал бы о ревизии, которой никто не исполнял. Каталоги спек и `.sdd/` исключены:
     сам отчёт и отметки лежат там, и требовать их чистоты значило бы запретить повторный штамп."""
     from .core import hooks
+
     try:
         out = hooks.git("status", "--porcelain", check=False, cwd=str(sdd.REPO))
     except Exception:
@@ -76,14 +79,21 @@ def _refuse_before_run(spec_id: str) -> str:
     """Причина отказать ДО прогона — или пустая строка. Всё, что известно сразу, спрашивается сразу."""
     d = sdd.SPECS_DIR / spec_id
     if not d.is_dir():
-        return f"спеки {spec_id} нет: {d}"
+        return tr("tests._refuse_before_run.1", "спеки {spec_id} нет: {d}", spec_id=spec_id, d=d)
     if not wanted_by_spec(d):
-        return f"у спеки {spec_id} нет условий passed: — отчёт не из чего составить"
+        return tr(
+            "tests._refuse_before_run.2",
+            "у спеки {spec_id} нет условий passed: — отчёт не из чего составить",
+            spec_id=spec_id,
+        )
     dirty = dirty_outside_spec_dirs()
     if dirty:
-        return ("рабочее дерево не чистое вне SDD/ — отчёт привязан к голове, снятой ДО прогона, а код "
-                f"на диске ей не равен: {', '.join(dirty[:5])}"
-                + (f" и ещё {len(dirty) - 5}" if len(dirty) > 5 else ""))
+        return tr(
+            "tests._refuse_before_run.3",
+            "рабочее дерево не чистое вне SDD/ — отчёт привязан к голове, снятой ДО прогона, а код на диске ей не "
+            "равен: {value1}",
+            value1=", ".join(dirty[:5]),
+        ) + (tr("tests._refuse_before_run.4", " и ещё {value1}", value1=len(dirty) - 5) if len(dirty) > 5 else "")
     return ""
 
 
@@ -117,20 +127,38 @@ def _read_statuses(path: str):
     завершён», а не как «названных тестов в прогоне не было»: вторая причина отправила бы чинить тесты
     вместо того, чтобы перезапустить прогон."""
     import json
+
     if not os.path.exists(path):
-        return {}, ("дочерний раннер не оставил файла исходов — прогон не дошёл до конца "
-                    "(снят по сигналу?); отчёт по такому прогону недостоверен")
+        return {}, (
+            tr(
+                "tests._read_statuses.1",
+                "дочерний раннер не оставил файла исходов — прогон не дошёл до конца (снят по сигналу?); отчёт по такому "
+                "прогону недостоверен",
+            )
+        )
     try:
         body = json.loads(Path(path).read_text(encoding="utf-8") or "")
     except Exception as exc:
-        return {}, f"файл исходов не читается ({type(exc).__name__}) — прогон недостоверен"
+        return {}, tr(
+            "tests._read_statuses.2",
+            "файл исходов не читается ({value1}) — прогон недостоверен",
+            value1=type(exc).__name__,
+        )
     if not isinstance(body, dict) or not body.get("complete"):
-        return {}, "прогон не завершён: раннер не дописал исходы (процесс снят посреди прогона)"
+        return {}, tr(
+            "tests._read_statuses.3", "прогон не завершён: раннер не дописал исходы (процесс снят посреди прогона)"
+        )
     statuses = body.get("statuses") or {}
     lost = [i for i in (body.get("ids") or []) if i not in statuses]
     if lost:
-        return {}, (f"у {len(lost)} собранных тестов нет исхода (первый — {lost[0]}) — "
-                    f"прогон недостоверен")
+        return {}, (
+            tr(
+                "tests._read_statuses.4",
+                "у {len} собранных тестов нет исхода (первый — {value2}) — прогон недостоверен",
+                len=len(lost),
+                value2=lost[0],
+            )
+        )
     return statuses, ""
 
 
@@ -149,15 +177,24 @@ def tree_state(repo: Path) -> tuple[dict | None, str]:
     содержимого каждого грязного пути — файл, грязный ещё до прогона, переписанный набором, статуса не меняет.
     (None, причина) — дерево не под git или git не ответил."""
     import hashlib
+
     try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(repo), capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=60)
+        top = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
         if top.returncode != 0:
             return None, ((top.stderr or "").strip().splitlines() or [f"git rev-parse rc {top.returncode}"])[0][:200]
-        st = subprocess.run(["git", "status", "--porcelain", "-uall", "-z"], cwd=str(repo),
-                            capture_output=True, timeout=120)
+        st = subprocess.run(
+            ["git", "status", "--porcelain", "-uall", "-z"], cwd=str(repo), capture_output=True, timeout=120
+        )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"git не запустился ({type(exc).__name__}: {exc})"
+        return None, tr("tests.tree_state.1", "git не запустился ({value1}: {exc})", value1=type(exc).__name__, exc=exc)
     if st.returncode != 0:
         return None, f"git status rc {st.returncode}: {st.stderr.decode('utf-8', 'replace').strip()[:200]}"
     base = Path(top.stdout.strip())
@@ -170,10 +207,9 @@ def tree_state(repo: Path) -> tuple[dict | None, str]:
         if len(record) < 4:
             continue
         entries[record[3:]] = record[:2]
-        if record[0] in "RC":          # переименование и копия: следом идёт исходный путь
+        if record[0] in "RC":  # переименование и копия: следом идёт исходный путь
             i += 1
-    digests = {rel: hashlib.sha256((base / rel).read_bytes()).hexdigest()
-               for rel in entries if (base / rel).is_file()}
+    digests = {rel: hashlib.sha256((base / rel).read_bytes()).hexdigest() for rel in entries if (base / rel).is_file()}
     return {"status": entries, "sha256": digests}, ""
 
 
@@ -186,9 +222,28 @@ def tree_changes(before: dict, after: dict) -> list[str]:
             continue
         was, now = before["status"].get(rel), after["status"].get(rel)
         if was != now:
-            out.append(f"{(now or '').strip() or 'чист'}  {rel}" + (f"  (до прогона: {was.strip()})" if was else ""))
+            status = (now or "").strip() or tr("tests.tree_changes.clean", "чист")
+            out.append(
+                f"{status}  {rel}"
+                + (
+                    tr(
+                        "tests.tree_changes.2",
+                        "  (до прогона: {value1})",
+                        value1=was.strip(),
+                    )
+                    if was
+                    else ""
+                )
+            )
         elif before["sha256"].get(rel) != after["sha256"].get(rel):
-            out.append(f"{now.strip()}  {rel}  (изменён ещё до прогона, и прогон переписал содержимое)")
+            out.append(
+                tr(
+                    "tests.tree_changes.3",
+                    "{value1}  {rel}  (изменён ещё до прогона, и прогон переписал содержимое)",
+                    value1=now.strip(),
+                    rel=rel,
+                )
+            )
     return out
 
 
@@ -196,26 +251,63 @@ def tree_verdict(repo: Path, before: dict | None, skipped: str, refused: list[tu
     """Печатает вердикт «прогон не меняет дерево»; True — дерево изменено. Записи, отказанные стражем ребёнка,
     не случились; изменения по `status` сделал процесс ВНЕ набора (дочерний процесс теста)."""
     if before is None:
-        print(f"дерево проекта не под git ({skipped}) — сравнение дерева до и после прогона пропущено; "
-              f"запрет записи в дерево в процессе набора действует", flush=True)
+        print(
+            tr(
+                "tests.tree_verdict.1",
+                "дерево проекта не под git ({skipped}) — сравнение дерева до и после прогона пропущено; запрет записи в "
+                "дерево в процессе набора действует",
+                skipped=skipped,
+            ),
+            flush=True,
+        )
         return False
     after, why = tree_state(repo)
     if after is None:
-        print(f"состояние дерева после прогона не прочитано ({why}) — сравнение пропущено", flush=True)
+        print(
+            tr(
+                "tests.tree_verdict.2",
+                "состояние дерева после прогона не прочитано ({why}) — сравнение пропущено",
+                why=why,
+            ),
+            flush=True,
+        )
         return False
     changes = tree_changes(before, after)
     if not changes:
         return False
-    print(f"[ERROR] прогон набора изменил рабочее дерево проекта ({len(changes)}), а `sdd test unit` его не "
-          f"меняет:", flush=True)
+    print(
+        tr(
+            "tests.tree_verdict.3",
+            "[ERROR] прогон набора изменил рабочее дерево проекта ({len}), а `sdd test unit` его не меняет:",
+            len=len(changes),
+        ),
+        flush=True,
+    )
     for line in changes:
         print("  " + line, flush=True)
-    where = ("в процессе набора записи отказаны (" + ", ".join(t for t, _ in refused[:3]) + "), значит эти — "
-             if refused else "")
-    print(f"  {where}писатель вне процесса набора: дочерний процесс теста — или правки самого дерева за время "
-          f"прогона (редактор, коммит), и тогда прогон надо повторить, не трогая дерево. Запись теста: вернуть "
-          f"файл — `git checkout -- <путь>` (новый — удалить), найти тест — прогон модулей по одному с `--pattern`",
-          flush=True)
+    where = (
+        tr(
+            "tests.tree_verdict.4",
+            "в процессе набора записи отказаны (",
+        )
+        + ", ".join(t for t, _ in refused[:3])
+        + tr(
+            "tests.tree_verdict.5",
+            "), значит эти — ",
+        )
+        if refused
+        else ""
+    )
+    print(
+        tr(
+            "tests.tree_verdict.6",
+            "  {where}писатель вне процесса набора: дочерний процесс теста — или правки самого дерева за время прогона "
+            "(редактор, коммит), и тогда прогон надо повторить, не трогая дерево. Запись теста: вернуть файл — `git "
+            "checkout -- <путь>` (новый — удалить), найти тест — прогон модулей по одному с `--pattern`",
+            where=where,
+        ),
+        flush=True,
+    )
     return True
 
 
@@ -224,9 +316,14 @@ def zero_tests_message(pattern: str) -> str:
     Маска — маска ФАЙЛОВ: `--pattern test_x` без `.py` не выбирает ничего; без `--pattern` действует умолчание,
     и оно названо умолчанием, чтобы читатель не искал флаг, которого не давал."""
     mask = pattern or "test_*.py"
-    note = "" if pattern else " (умолчание — без --pattern)"
-    return (f"маска `{mask}` не выбрала ни одного файла в `tests/unit`{note} — тестов 0: "
-            f"прогон не зелёный, отчёт не пишется")
+    note = "" if pattern else tr("tests.zero_tests_message.1", " (умолчание — без --pattern)")
+    return tr(
+        "tests.zero_tests_message.2",
+        "маска `{mask}` не выбрала ни одного файла в `tests/unit`{note} — тестов 0: прогон не зелёный, отчёт не "
+        "пишется",
+        mask=mask,
+        note=note,
+    )
 
 
 def keys_from_ids(statuses: dict) -> dict:
@@ -269,10 +366,16 @@ def write_report(spec_id: str, results: dict, sha: str):
     акт автора спеки, а не побочное действие прогона."""
     d = sdd.SPECS_DIR / spec_id
     if not d.is_dir():
-        return None, [f"спеки {spec_id} нет: {d}"]
+        return None, [tr("tests.write_report.1", "спеки {spec_id} нет: {d}", spec_id=spec_id, d=d)]
     keys = wanted_by_spec(d)
     if not keys:
-        return None, [f"у спеки {spec_id} нет условий passed: — отчёт не из чего составить"]
+        return None, [
+            tr(
+                "tests.write_report.2",
+                "у спеки {spec_id} нет условий passed: — отчёт не из чего составить",
+                spec_id=spec_id,
+            )
+        ]
     missing = sorted(k for k in keys if k not in results)
     if missing:
         return None, missing
@@ -301,6 +404,7 @@ def make_run_root():
     Отказ, а не прогон с чужим temp: с чужим temp фикстуры легли бы в `%TEMP%` машины — ровно та утечка,
     которую эта точка закрывает."""
     import tempfile
+
     try:
         root = tempfile.mkdtemp(prefix=RUN_ROOT_PREFIX)
     except OSError as exc:
@@ -309,7 +413,7 @@ def make_run_root():
     try:
         os.mkdir(child)
     except OSError as exc:
-        remove_tree(root)   # полкорня без temp ребёнка — та же утечка, только своя
+        remove_tree(root)  # полкорня без temp ребёнка — та же утечка, только своя
         return None, None, f"{child} — {exc.strerror or exc}"
     return root, child, ""
 
@@ -330,7 +434,7 @@ def remove_tree(path: str) -> str:
     финальный `rmdir: Directory not empty` — путь каталога вместо занятого файла. Поэтому первый отказ
     запоминается здесь, а не читается из исключения `rmtree`."""
     inside = os.path.join(os.path.abspath(path), "")
-    first: list[tuple[str, str]] = []     # (путь, причина) первой записи, не снятой и повтором
+    first: list[tuple[str, str]] = []  # (путь, причина) первой записи, не снятой и повтором
 
     def retry_writable(func, failed, _exc):
         parent = os.path.dirname(failed)
@@ -346,7 +450,7 @@ def remove_tree(path: str) -> str:
             if not first:
                 first.append((failed, again.strerror or str(again)))
             raise
-        if hasattr(got, "close"):      # повтор `scandir` отдаёт итератор — не оставлять его открытым
+        if hasattr(got, "close"):  # повтор `scandir` отдаёт итератор — не оставлять его открытым
             got.close()
 
     # `onexc` появился в 3.12, там же `onerror` объявлен устаревшим; минимум платформы — Python 3.11+, отсюда выбор по версии.
@@ -368,17 +472,32 @@ def run_suite(cmd, *, env, cwd):
     if os.environ.get(INNER_MARKER):
         # Прогон изнутри прогона гонял бы весь набор рекурсивно, пока его не снимут по таймауту. Страж
         # стоит ЗДЕСЬ, у порождения процесса, а не в `_run`: тест с подменённым швом сюда не заходит.
-        print("вложенный `sdd test unit`: прогон уже идёт в процессе-предке. В тесте подменяйте "
-              "sddcp.tests.run_suite, а не запускайте набор заново", flush=True)
+        print(
+            tr(
+                "tests.run_suite.1",
+                "вложенный `sdd test unit`: прогон уже идёт в процессе-предке. В тесте подменяйте sddcp.tests.run_suite, "
+                "а не запускайте набор заново",
+            ),
+            flush=True,
+        )
         return 2, []
     lines = []
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", bufsize=1)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
     try:
         for line in proc.stdout:
             line = line.rstrip(chr(10))
             lines.append(line)
-            print(line, flush=True)   # flush построчно: без него «идёт» и «повисло» в логе одинаковы
+            print(line, flush=True)  # flush построчно: без него «идёт» и «повисло» в логе одинаковы
     except BaseException:
         # Ctrl-C, BrokenPipe, сбой кодировки: без этого ребёнок остаётся жить и продолжает
         # гонять набор, а родитель уже ушёл, — прогон-сирота, которого видно только в списке процессов.
@@ -407,6 +526,7 @@ def _run(args) -> int:
 
         from .coord.conformance import run as conformance
         from .core.tracelog import TRACE_DIR_ENV
+
         # Тот же запрет, что и у unit: конформанс идёт В ЭТОМ процессе и доходит до исключений `ready`,
         # то есть без переменной писал бы в настоящий след чекаута.
         with tempmod.TemporaryDirectory(prefix="sdd-conf-trace-") as tmp:
@@ -424,19 +544,40 @@ def _run(args) -> int:
         # Раннер встречают два дерева: клон опубликованной платформы (набор в поставку не входит) и созданный
         # проект (тесты — его собственные, их ещё нет). Ответ верен для обоих: чего нет и как сделать, чтобы было.
         if not tests.is_dir():
-            print(f"юнит-тесты не найдены: каталога {tests} нет — свои тесты кладутся в tests/unit/ "
-                  f"(файлы test_*.py и пустой __init__.py)")
+            print(
+                tr(
+                    "tests._run.1",
+                    "юнит-тесты не найдены: каталога {tests} нет — свои тесты кладутся в tests/unit/ (файлы test_*.py и "
+                    "пустой __init__.py)",
+                    tests=tests,
+                )
+            )
             return 2
         # Тот же признак, по которому `unittest` отказывает стартовому каталогу не в корне: без `__init__.py` он
         # не пакет, и сбор падает трассировкой. Проверка — до прогона, файл создаёт человек: прогон дерево не пишет.
         if not (tests / "__init__.py").is_file():
-            print(f"юнит-тесты не собраны: {tests} не пакет Python — создайте в нём пустой __init__.py")
+            print(
+                tr(
+                    "tests._run.2",
+                    "юнит-тесты не собраны: {tests} не пакет Python — создайте в нём пустой __init__.py",
+                    tests=tests,
+                )
+            )
             return 2
         # Прогон идёт через СВОЙ раннер (`sddcp/testrun.py`): исходы сообщает unittest, а не текст его
         # вывода. Стриминг сохраняется — раннер печатает с verbosity=2.
-        cmd = [sys.executable, "-m", "sddcp.testrun", str(tests), str(sdd.REPO),
-               args.pattern or "test_*.py"]
+        cmd = [
+            sys.executable,
+            "-m",
+            "sddcp.testrun",
+            str(tests),
+            str(sdd.REPO),
+            args.pattern or "test_*.py",
+            languages().display,
+        ]
         env = strip_live_env(dict(os.environ))
+        # Язык отчёта передан аргументом. Окружение тестов не должно зависеть от личности запускающего.
+        env.pop("SDD_LANG", None)
         env[INNER_MARKER] = "1"
         # Дочерний процесс пишет в ПАЙП, а не в консоль: на Windows он берёт кодировку страницы (cp1251),
         # и шов, читающий utf-8, получал бы U+FFFD вместо букв. Тот же приём — у эмулятора CI и сценария e2e.
@@ -453,10 +594,16 @@ def _run(args) -> int:
             # Голова — тоже ДО: коммит за время прогона приписал бы отчёту sha ревизии, на которой не
             # исполнилась ни одна строка.
             from .core.taskcmd import head_sha
+
             sha_at_start = head_sha() or ""
             if not sha_at_start:
-                print("--report: HEAD не прочитан — отчёту не к чему привязаться; "
-                      "отчёт без sha не засчитывается ни одним условием")
+                print(
+                    tr(
+                        "tests._run.3",
+                        "--report: HEAD не прочитан — отчёту не к чему привязаться; отчёт без sha не засчитывается ни "
+                        "одним условием",
+                    )
+                )
                 return 2
         # Файл исходов — во ВРЕМЕННОМ каталоге, вне рабочего дерева, и снимается в finally: прогон не
         # имеет права пачкать дерево (иначе integrate/post-merge/sync откажут). Канал именно файл, а не
@@ -465,7 +612,12 @@ def _run(args) -> int:
         # корнем. Корень не создался — отказ путём и причиной одной строкой, прогон с чужим temp не начинается.
         tmpdir, child_tmp, not_made = make_run_root()
         if not_made:
-            print("корень прогона не создан: " + not_made + " — прогон с чужим temp не начат", flush=True)
+            print(
+                tr("tests._run.4", "корень прогона не создан: ")
+                + not_made
+                + tr("tests._run.5", " — прогон с чужим temp не начат"),
+                flush=True,
+            )
             return 2
         for name in TEMP_ENV_NAMES:
             env[name] = child_tmp
@@ -475,6 +627,7 @@ def _run(args) -> int:
         # иначе отказы, которые набор вызывает нарочно, попали бы в след с настоящей головой, и слив
         # опубликовал бы их в живую координацию как настоящие отказы.
         from .core.tracelog import TRACE_DIR_ENV
+
         env[TRACE_DIR_ENV] = os.path.join(tmpdir, "trace")
         # Прогон набора не меняет рабочее дерево: ребёнок отказывает тестам в записи в дерево (страж в
         # `testrun`), а здесь дерево сверяется до и после — так видна и запись дочернего процесса теста.
@@ -492,7 +645,7 @@ def _run(args) -> int:
             # уцелевший корень — не красный тест, а названная строка.
             not_removed = remove_tree(tmpdir)
             if not_removed:
-                print("корень прогона не снят: " + not_removed, flush=True)
+                print(tr("tests._run.6", "корень прогона не снят: ") + not_removed, flush=True)
         tree_changed = tree_verdict(sdd.REPO, tree_before, tree_skipped, refused)
         if tree_changed and rc == 0:
             rc = 1
@@ -504,63 +657,101 @@ def _run(args) -> int:
         # Нулевой код ребёнка не доказывает завершение. Тест мог также поймать PermissionError
         # и оставить passed при отказе записи в дерево. Оба прогона недостоверны и без --report.
         if why or refused:
-            reason = why or "запись в дерево проекта отказана"
+            reason = why or tr("tests._run.7", "запись в дерево проекта отказана")
             if spec_id:
-                print("отчёт НЕ записан: " + reason)
+                print(tr("tests._run.8", "отчёт НЕ записан: ") + reason)
                 if (sdd.SPECS_DIR / spec_id / REPORT_NAME).is_file():
-                    print("предыдущий отчёт не обновлён")
+                    print(tr("tests._run.9", "предыдущий отчёт не обновлён"))
             elif why:
                 print(why)
             return rc or (2 if why else 1)
-        if spec_id:   # отчёт пишется ТОЛЬКО по явной просьбе: прогон без флага дерева не трогает
-            if tree_changed:     # прогон, пачкающий дерево, не закрывает ни одного условия `passed:`
-                print("отчёт НЕ записан: прогон изменил рабочее дерево проекта")
+        if spec_id:  # отчёт пишется ТОЛЬКО по явной просьбе: прогон без флага дерева не трогает
+            if tree_changed:  # прогон, пачкающий дерево, не закрывает ни одного условия `passed:`
+                print(tr("tests._run.10", "отчёт НЕ записан: прогон изменил рабочее дерево проекта"))
                 return rc
             # HEAD сверяется ПОСЛЕ прогона: коммит за эти минуты означает, что отчёт назовёт голову, на
             # которой исполнялась лишь часть прогона. Проверка именно здесь, а не в write_report: та не
             # знает, когда прогон начался.
             if (head_sha() or "") != sha_at_start:
-                print(f"отчёт НЕ записан: за время прогона HEAD сменился ({sha_at_start} → "
-                      f"{head_sha() or '?'}) — отчёт называл бы голову, на которой прогон шёл не весь")
+                print(
+                    tr(
+                        "tests._run.11",
+                        "отчёт НЕ записан: за время прогона HEAD сменился ({sha_at_start} → {value2}) — отчёт называл бы "
+                        "голову, на которой прогон шёл не весь",
+                        sha_at_start=sha_at_start,
+                        value2=head_sha() or "?",
+                    )
+                )
                 return rc or 2
             results = keys_from_ids(statuses)
             try:
                 path, missing = write_report(spec_id, results, sha_at_start)
             except Exception as exc:
-                print("[warn] отчёт прогона не записан (" + type(exc).__name__ + ": " + str(exc) + ")")
+                print(
+                    tr("tests._run.12", "[warn] отчёт прогона не записан (")
+                    + type(exc).__name__
+                    + ": "
+                    + str(exc)
+                    + ")"
+                )
                 return rc or 2
             if path is None:
                 broken = module_errors(statuses)
                 if broken:
-                    print("отчёт НЕ записан: модуль не импортировался — " + ", ".join(broken) +
-                          "; названные в нём тесты в прогон не попали вовсе")
+                    print(
+                        tr("tests._run.13", "отчёт НЕ записан: модуль не импортировался — ")
+                        + ", ".join(broken)
+                        + tr("tests._run.14", "; названные в нём тесты в прогон не попали вовсе")
+                    )
                     return rc or 2
-                print(f"отчёт НЕ записан: в этом прогоне нет {len(missing)} названных тестов:")
+                print(
+                    tr(
+                        "tests._run.15",
+                        "отчёт НЕ записан: в этом прогоне нет {len} названных тестов:",
+                        len=len(missing),
+                    )
+                )
                 for k in missing[:10]:
                     print("  " + k)
                 if len(missing) > 10:
-                    print(f"  … и ещё {len(missing) - 10}")
+                    print(tr("tests._run.16", "  … и ещё {value1}", value1=len(missing) - 10))
                 return rc or 2
-            print("отчёт прогона: " + str(path))
+            print(tr("tests._run.17", "отчёт прогона: ") + str(path))
         return rc
     script = sdd.REPO / "tests" / ("ci-local.sh" if args.suite == "ci-local" else "e2e.sh")
     if not script.exists():
-        print(f"сценарий не найден: {script} — он есть только в репозитории платформы")
+        print(
+            tr("tests._run.18", "сценарий не найден: {script} — он есть только в репозитории платформы", script=script)
+        )
         return 2
-    bash = sdd.gnu_bash()          # тот же ответчик, что у shell-тестов: на один вопрос
-    if not bash:                   # два места не отвечают по-разному
+    bash = sdd.gnu_bash()  # тот же ответчик, что у shell-тестов: на один вопрос
+    if not bash:  # два места не отвечают по-разному
         print(sdd.gnu_bash_reason())
         return 2
     return subprocess.call([bash, str(script), *(args.jobs or [])])
 
 
 def register(sub) -> None:
-    p = sub.add_parser("test", help="unit (stdlib, без сервисов) | conformance (контракт на живой БД) | e2e (два агента) | ci-local (джобы CI в docker)")
+    p = sub.add_parser(
+        "test",
+        help=tr(
+            "tests.register.1",
+            "unit (stdlib, без сервисов) | conformance (контракт на живой БД) | e2e (два агента) | ci-local (джобы CI в "
+            "docker)",
+        ),
+    )
     p.add_argument("suite", choices=["unit", "conformance", "e2e", "ci-local"])
-    p.add_argument("jobs", nargs="*", help="ci-local: имена джобов (по умолчанию все)")
-    p.add_argument("--pattern", default="", help="unit: маска файлов (test_*.py)")
-    p.add_argument("--report", default="", metavar="SPEC-ID",
-                   help="unit: записать отчёт по тестам ЭТОЙ спеки (SDD/specs/<id>/test-report.json). "
-                        "Без флага прогон не трогает отслеживаемых файлов")
+    p.add_argument("jobs", nargs="*", help=tr("tests.register.2", "ci-local: имена джобов (по умолчанию все)"))
+    p.add_argument("--pattern", default="", help=tr("tests.register.3", "unit: маска файлов (test_*.py)"))
+    p.add_argument(
+        "--report",
+        default="",
+        metavar="SPEC-ID",
+        help=tr(
+            "tests.register.4",
+            "unit: записать отчёт по тестам ЭТОЙ спеки (SDD/specs/<id>/test-report.json). Без флага "
+            "прогон не трогает отслеживаемых файлов",
+        ),
+    )
     # Флага `-v` нет: прогон ВСЕГДА verbose, иначе отчёт по тестам не из чего собирать.
     p.set_defaults(func=run)

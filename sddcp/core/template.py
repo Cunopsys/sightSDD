@@ -4,6 +4,7 @@
 `sddcp/template/`: процесс без проектного содержимого + корневые конфиги с `{{PROJECT}}`;
 `check` сравнивает и возвращает 1, если шаблон отстал (для CI). Все файлы — LF.
 """
+
 from __future__ import annotations
 
 import os
@@ -11,38 +12,62 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from ..i18n import tr
 from . import common as sdd
 
 PKG = Path(__file__).resolve().parent.parent
 TEMPLATE = PKG / "template"
+TRANSLATIONS = PKG / "i18n" / "templates"
+
+
+def localized_file(rel: Path, language: str) -> Path:
+    """Общие файлы остаются в зеркале, переводы заменяют только отличающиеся файлы."""
+    translated = TRANSLATIONS / language / rel
+    return translated if sdd.is_file(translated) else TEMPLATE / rel
+
 
 # Единственный список того, из чего собирается шаблон: пары
 # (источник относительно корня репозитория, место в шаблоне). Каталог — по префиксу. build() итерирует именно
 # его; pre-commit по нему же решает, что staged файл — файл процесса и шаблон обязан быть пересобран.
 TEMPLATE_COPIES: tuple[tuple[str, str], ...] = (
     ("SDD/AGENTS.TEMPLATE.md", "SDD/AGENTS.md"),
-    ("SDD/PROMPT.md", "SDD/PROMPT.md"), ("SDD/README.md", "SDD/README.md"),
-    ("SDD/prd/core-TEMPLATE.md", "SDD/prd/core-TEMPLATE.md"), ("SDD/prd/prompts", "SDD/prd/prompts"),
+    ("SDD/PROMPT.md", "SDD/PROMPT.md"),
+    ("SDD/README.md", "SDD/README.md"),
+    ("SDD/prd/core-TEMPLATE.md", "SDD/prd/core-TEMPLATE.md"),
+    ("SDD/prd/prompts", "SDD/prd/prompts"),
     ("SDD/prd/initiatives/TEMPLATE.md", "SDD/prd/initiatives/TEMPLATE.md"),
-    ("SDD/specs/templates", "SDD/specs/templates"), ("SDD/specs/definition-of-done.md", "SDD/specs/definition-of-done.md"),
-    ("SDD/profiles", "SDD/profiles"), ("SDD/skills", "SDD/skills"), ("SDD/adr/TEMPLATE.md", "SDD/adr/TEMPLATE.md"),
-    ("SDD/memory/personal/README.md", "SDD/memory/personal/README.md"), ("SDD/approvals/README.md", "SDD/approvals/README.md"),
-    ("AGENTS.md", "AGENTS.md"), ("CODEOWNERS", "CODEOWNERS"),
-    (".gitignore", "dot.gitignore"), (".gitattributes", "dot.gitattributes"), (".gitlab-ci.yml", "dot.gitlab-ci.yml"),
+    ("SDD/specs/templates", "SDD/specs/templates"),
+    ("SDD/specs/definition-of-done.md", "SDD/specs/definition-of-done.md"),
+    ("SDD/profiles", "SDD/profiles"),
+    ("SDD/skills", "SDD/skills"),
+    ("SDD/adr/TEMPLATE.md", "SDD/adr/TEMPLATE.md"),
+    ("SDD/memory/personal/README.md", "SDD/memory/personal/README.md"),
+    ("SDD/approvals/README.md", "SDD/approvals/README.md"),
+    ("AGENTS.md", "AGENTS.md"),
+    ("CODEOWNERS", "CODEOWNERS"),
+    (".gitignore", "dot.gitignore"),
+    (".gitattributes", "dot.gitattributes"),
+    (".gitlab-ci.yml", "dot.gitlab-ci.yml"),
     ("githooks", "githooks"),
-    ("docs/coordination-contract.md", "docs/coordination-contract.md"), ("docs/graph-schema.md", "docs/graph-schema.md"),
-    ("pyproject.toml", "pyproject.toml"), ("constraints.txt", "constraints.txt"),
+    ("docs/coordination-contract.md", "docs/coordination-contract.md"),
+    ("docs/graph-schema.md", "docs/graph-schema.md"),
+    ("pyproject.toml", "pyproject.toml"),
+    ("constraints.txt", "constraints.txt"),
     # Скрипта открытия MR и runbook бота среди пар нет намеренно: своего GitLab-контура и своего
     # бота у созданного проекта нет, а шаблон несёт только то, что проект исполняет сам.
 )
 # источники, которые build() не копирует, а преобразует: шапка уроков и compose с плейсхолдером имени
-TEMPLATE_SOURCES: tuple[str, ...] = tuple(src for src, _ in TEMPLATE_COPIES) + ("SDD/memory/lessons.md", "docker-compose.yml")
+TEMPLATE_SOURCES: tuple[str, ...] = tuple(src for src, _ in TEMPLATE_COPIES) + (
+    "SDD/memory/lessons.md",
+    "docker-compose.yml",
+)
 
 
 def is_template_source(path: str) -> bool:
     """staged путь (относительно корня репозитория, posix) — источник шаблона? Каталоги — по префиксу."""
     p = path.strip().replace("\\", "/")
     return any(p == s or p.startswith(s.rstrip("/") + "/") for s in TEMPLATE_SOURCES)
+
 
 RESOURCES = """---
 id: resources
@@ -179,8 +204,10 @@ STAND_KEYS = {"COORD_PORT": "coord_port", "GRAPH_PORT": "graph_port", "GRAPH_UI_
 SDD_TOML = """# Конфигурация проекта для CLI `sdd`. Секреты — только из окружения (SDD_COORD_DSN и т.п.).
 [project]
 name = "{{PROJECT}}"       # namespace: имя графа и проект координации
+lang = "ru"
 
 [gates]
+done_text_since = "start"
 mode = "approvals"         # approvals — записи `sdd approve` в SDD/approvals/; mr — гейт = смерженный MR (CODEOWNERS), approvals/ не ведётся
 # Проект, перешедший с approvals на mr, объявляет границу: гейты до неё держали записи approvals/, и их приёмку
 # задним числом не перепроверяют. Значение — полный sha последнего коммита до перехода (`sdd validate` подскажет).
@@ -266,6 +293,12 @@ README = """# {{PROJECT}}
 
 Проект ведётся по SDD Control Plane: spec-driven процесс (`SDD/`), граф знаний (`sdd graph`)
 и координация параллельных агентов (`sdd coord`) — под одним CLI `sdd`.
+
+Язык новых документов задаёт `lang` в разделе `[project]` файла `sdd.toml`. Для нового проекта используйте
+`sdd init demo --owner alice --lang ru` или `--lang en`. По умолчанию новый проект получает английский язык,
+а существующий проект без ключа сохраняет русский. Для смены языка отредактируйте `lang`. Существующие
+документы и ваши собственные шаблоны сохранятся. Переменная `SDD_LANG=ru` или `SDD_LANG=en` меняет только
+подсказки и вывод для вас. Её можно задать в окружении терминала или личных настройках клиента MCP.
 
 ## Старт
 
@@ -540,8 +573,10 @@ def build(root: Path) -> int:
     """Собрать шаблон в каталог root из репозитория платформы (sdd.REPO/SDD)."""
     S, R = sdd.ROOT, sdd.REPO
     if not sdd.exists(S / "AGENTS.TEMPLATE.md"):
-        raise RuntimeError("sync запускается в репозитории платформы (нужен SDD/AGENTS.TEMPLATE.md)")
-    for src, rel in TEMPLATE_COPIES:                       # один список — и для сборки, и для pre-commit
+        raise RuntimeError(
+            tr("core.template.build.1", "sync запускается в репозитории платформы (нужен SDD/AGENTS.TEMPLATE.md)")
+        )
+    for src, rel in TEMPLATE_COPIES:  # один список — и для сборки, и для pre-commit
         if src.startswith("SDD/"):
             _copy(S / src[4:], root, rel)
     # уроки платформы — не уроки нового проекта: в шаблон уходит только шапка (до первого ---)
@@ -557,9 +592,14 @@ def build(root: Path) -> int:
         if not src.startswith("SDD/"):
             _copy(R / src, root, rel)
     compose = sdd.read_text(R / "docker-compose.yml", encoding="utf-8")
-    name = sdd.config().get("project", {}).get("name") or sdd.project_name()   # имя из sdd.toml, не из SDD_PROJECT (CI/e2e переопределяют env)
-    _put(root, "docker-compose.yml", compose.replace(f"{name}-graph-db", "{{PROJECT}}-graph-db")
-         .replace(f"{name}-coord-db", "{{PROJECT}}-coord-db"))
+    name = (
+        sdd.config().get("project", {}).get("name") or sdd.project_name()
+    )  # имя из sdd.toml, не из SDD_PROJECT (CI/e2e переопределяют env)
+    _put(
+        root,
+        "docker-compose.yml",
+        compose.replace(f"{name}-graph-db", "{{PROJECT}}-graph-db").replace(f"{name}-coord-db", "{{PROJECT}}-coord-db"),
+    )
     _put(root, "sdd.toml", SDD_TOML)
     _put(root, "dot.mcp.json", MCP_JSON)
     _put(root, "dot.env", DOT_ENV)
@@ -585,7 +625,7 @@ def sync() -> int:
         shutil.copytree(tmp, TEMPLATE)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"Шаблон пересобран: {TEMPLATE} ({n} файлов)")
+    print(tr("core.template.sync.1", "Шаблон пересобран: {TEMPLATE} ({n} файлов)", TEMPLATE=TEMPLATE, n=n))
     return 0
 
 
@@ -618,8 +658,26 @@ def _diff(a: Path, b: Path, rel: str = "", judged: bool = False) -> list[str]:
     называются; имя, которое с одной стороны файл, а с другой каталог, не сверяется. Сборка — всегда диск: это выход
     `build`, а не коммит. `judged` — шаблон `b` читается функциями дерева прогона, иначе с диска."""
     left, right = _names(a), _names(b, judged)
-    out = [f"только в шаблоне: {rel}{x}" for k, x in right.items() if k not in left and not x.startswith(".")]
-    out += [f"нет в шаблоне: {rel}{x}" for k, x in left.items() if k not in right and not x.startswith(".")]
+    out = [
+        tr(
+            "core.template._diff.1",
+            "только в шаблоне: {rel}{x}",
+            rel=rel,
+            x=x,
+        )
+        for k, x in right.items()
+        if k not in left and not x.startswith(".")
+    ]
+    out += [
+        tr(
+            "core.template._diff.2",
+            "нет в шаблоне: {rel}{x}",
+            rel=rel,
+            x=x,
+        )
+        for k, x in left.items()
+        if k not in right and not x.startswith(".")
+    ]
     dirs = []
     for k, x in left.items():
         if k not in right:
@@ -630,7 +688,7 @@ def _diff(a: Path, b: Path, rel: str = "", judged: bool = False) -> list[str]:
         if kind == "dir":
             dirs.append(x)
         elif _content(a / x) != _content(b / x, judged):
-            out.append(f"отличается: {rel}{x}")
+            out.append(tr("core.template._diff.3", "отличается: {rel}{x}", rel=rel, x=x))
     for d in dirs:
         out += _diff(a / d, b / d, f"{rel}{d}/", judged)
     return out
@@ -648,17 +706,17 @@ def check(committed: Path | None = None) -> int:
     try:
         build(tmp)
         if not (sdd.exists(side) if judged else side.exists()):
-            print("шаблон отсутствует — sdd template sync")
+            print(tr("core.template.check.1", "шаблон отсутствует — sdd template sync"))
             return 1
         diffs = _diff(tmp, side, judged=judged)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if diffs:
-        print("Шаблон отстал от файлов процесса — sdd template sync:")
+        print(tr("core.template.check.2", "Шаблон отстал от файлов процесса — sdd template sync:"))
         for d in diffs:
             print(f"  {d}")
         return 1
-    print("Шаблон актуален.")
+    print(tr("core.template.check.3", "Шаблон актуален."))
     return 0
 
 
@@ -671,7 +729,10 @@ def run(args) -> int:
 
 
 def register(sub) -> None:
-    p = sub.add_parser("template", help="шаблон нового проекта: sync (пересобрать) | check (актуален ли; для CI)")
+    p = sub.add_parser(
+        "template",
+        help=tr("core.template.register.1", "шаблон нового проекта: sync (пересобрать) | check (актуален ли; для CI)"),
+    )
     s = p.add_subparsers(dest="template_cmd", required=True)
     s.add_parser("sync")
     s.add_parser("check")

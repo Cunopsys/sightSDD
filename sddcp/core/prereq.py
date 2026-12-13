@@ -3,6 +3,7 @@
 Модуль не зависит ни от чего, кроме стандартной библиотеки. Его зовут `validate`, вход `sdd hook` и `init`: будь
 проверка в `hooks`, `init` и `validate` зависели бы от хуков, а хуки уже зависят от `validate` — цикл в реестре.
 """
+
 from __future__ import annotations
 
 import os
@@ -10,6 +11,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+from ..i18n import tr
 
 HOOKS_DIR = "githooks"
 HOOKS_PATH_FIX = f"git config core.hooksPath {HOOKS_DIR}"
@@ -21,7 +24,7 @@ GIT_MIN = (2, 36)
 GIT_FEATURE = "git show --remerge-diff"
 # Минимум Python этого кода. Равен `requires-python` в pyproject.toml, и тест держит это равенство.
 PY_MIN_FALLBACK = (3, 11)
-DIST_NAME = "sdd-control-plane"   # имя дистрибутива пакета (`[project].name`); тест держит равенство
+DIST_NAME = "sdd-control-plane"  # имя дистрибутива пакета (`[project].name`); тест держит равенство
 
 
 def py_min() -> tuple[int, int]:
@@ -32,6 +35,7 @@ def py_min() -> tuple[int, int]:
     не может опустить порог ниже того, что этот код требует. Метаданных нет (вендоренный `sddcp`) — минимум кода."""
     try:
         from importlib.metadata import metadata
+
         spec = metadata(DIST_NAME).get("Requires-Python")
     except Exception:
         spec = None
@@ -46,8 +50,9 @@ def _python_version() -> tuple[int, ...]:
 def _git_version_text() -> str:
     """Вывод `git --version`; '' — git не найден или не ответил."""
     try:
-        return subprocess.run(["git", "--version"], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=30).stdout.strip()
+        return subprocess.run(
+            ["git", "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
+        ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -64,8 +69,13 @@ def _shown(version) -> str:
 
 def git_feature_problem(found: str) -> str:
     """Одно сообщение о старом git — и для проверки версии, и для отказа git на самой возможности."""
-    return (f"git ≥ {_shown(GIT_MIN)} требуется для `{GIT_FEATURE}` (хуки commit-msg и commit-range), "
-            f"у вас {found}: обновите git")
+    return tr(
+        "core.prereq.git_feature_problem.1",
+        "git ≥ {value1} требуется для `{GIT_FEATURE}` (хуки commit-msg и commit-range), у вас {found}: обновите git",
+        value1=_shown(GIT_MIN),
+        GIT_FEATURE=GIT_FEATURE,
+        found=found,
+    )
 
 
 def problem() -> str:
@@ -76,8 +86,14 @@ def problem() -> str:
     — его отсутствие называет тот, кто git зовёт (вход хука отвечает «git не найден»)."""
     py, need_py = _python_version(), py_min()
     if py[:2] < need_py:
-        return (f"Python ≥ {_shown(need_py)} требуется (requires-python пакета), у вас {_shown(py)}: "
-                f"запустите sdd интерпретатором не ниже {_shown(need_py)}")
+        return tr(
+            "core.prereq.problem.1",
+            "Python ≥ {value1} требуется (requires-python пакета), у вас {value2}: запустите sdd интерпретатором не "
+            "ниже {value3}",
+            value1=_shown(need_py),
+            value2=_shown(py),
+            value3=_shown(need_py),
+        )
     git = git_version()
     if git is not None and git[:2] < GIT_MIN:
         return git_feature_problem(_shown(git))
@@ -85,8 +101,9 @@ def problem() -> str:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=30)
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
+    )
 
 
 def hooks_path_problem(repo: Path) -> str:
@@ -110,30 +127,60 @@ def hooks_path_problem(repo: Path) -> str:
     except FileNotFoundError:
         return ""
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"git не ответил на rev-parse ({exc}) — включены ли хуки SDD, неизвестно: {HOOKS_PATH_FIX}"
+        return tr(
+            "core.prereq.hooks_path_problem.1",
+            "git не ответил на rev-parse ({exc}) — включены ли хуки SDD, неизвестно: {HOOKS_PATH_FIX}",
+            exc=exc,
+            HOOKS_PATH_FIX=HOOKS_PATH_FIX,
+        )
     if top.returncode != 0:
         if "not a git repository" in top.stderr:
             return ""
-        return f"git отказал на rev-parse ({top.stderr.strip()[:200]}) — включены ли хуки SDD, неизвестно"
+        return tr(
+            "core.prereq.hooks_path_problem.2",
+            "git отказал на rev-parse ({value1}) — включены ли хуки SDD, неизвестно",
+            value1=top.stderr.strip()[:200],
+        )
     toplevel = Path(top.stdout.strip())
     expected = (Path(repo) / HOOKS_DIR).resolve()
     try:
         shown = Path(os.path.relpath(expected, toplevel.resolve())).as_posix()
-    except ValueError:                       # другой диск в Windows — относительного пути нет
+    except ValueError:  # другой диск в Windows — относительного пути нет
         shown = expected.as_posix()
     fix = f"git config core.hooksPath {shown}"
     got = _git(repo, "config", "--get", "core.hooksPath")
     value = got.stdout.strip()
     if got.returncode == 1 or (got.returncode == 0 and not value):
-        return f"core.hooksPath не задан — git не запускает хуков SDD из {shown}/: {fix}"
+        return tr(
+            "core.prereq.hooks_path_problem.3",
+            "core.hooksPath не задан — git не запускает хуков SDD из {shown}/: {fix}",
+            shown=shown,
+            fix=fix,
+        )
     if got.returncode != 0:
-        return f"core.hooksPath не прочитан ({got.stderr.strip()[:200]}): {fix}"
+        return tr(
+            "core.prereq.hooks_path_problem.4",
+            "core.hooksPath не прочитан ({value1}): {fix}",
+            value1=got.stderr.strip()[:200],
+            fix=fix,
+        )
     target = Path(value).expanduser()
     if not target.is_absolute():
         target = toplevel / target
     if not target.is_dir():
-        return (f"core.hooksPath = «{value}», а каталога {target.as_posix()} нет — git молча не запускает ни одного "
-                f"хука: {fix}")
+        return tr(
+            "core.prereq.hooks_path_problem.5",
+            "core.hooksPath = «{value}», а каталога {value2} нет — git молча не запускает ни одного хука: {fix}",
+            value=value,
+            value2=target.as_posix(),
+            fix=fix,
+        )
     if target.resolve() != expected:
-        return f"core.hooksPath = «{value}», а не {shown} — хуки SDD не запускаются: {fix}"
+        return tr(
+            "core.prereq.hooks_path_problem.6",
+            "core.hooksPath = «{value}», а не {shown} — хуки SDD не запускаются: {fix}",
+            value=value,
+            shown=shown,
+            fix=fix,
+        )
     return ""

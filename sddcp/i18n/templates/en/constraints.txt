@@ -1,0 +1,8 @@
+# Reproducible installation and CI pins. Run pip install --constraint constraints.txt ".[all]"
+# Use name==version only. pip rejects extras in constraints. Declare them in pyproject.toml.
+# Update pins under an infra spec. After a change, run sdd test conformance.
+# In the platform repository, also run sdd test e2e and sdd test ci-local.
+psycopg==3.3.4
+psycopg-binary==3.3.4
+falkordb==1.7.1
+mcp==2.0.0

@@ -16,6 +16,7 @@ Postgres/FalkorDB стенда по именам контейнеров и из�
 запускается: судить его эмулятор не берётся, и лишний прогон дешевле молчаливого пропуска. Условия `if:` и
 `changes:`, merged results и артефакты не эмулируются.
 """
+
 from __future__ import annotations
 
 import os
@@ -30,9 +31,17 @@ from pathlib import Path
 
 from .core import common as sdd
 from .core import hooks
+from .i18n import LANGUAGES, tr
 
-DEFAULT_SKIP = {"spec-status", "coord-gc", "graph-sync", "sdd-integrate"}   # sdd-integrate: push от бота в main — только в GitLab
-STAND = sdd.config().get("project", {}).get("name") or sdd.project_name()   # имя стенда из sdd.toml, не из SDD_PROJECT env
+DEFAULT_SKIP = {
+    "spec-status",
+    "coord-gc",
+    "graph-sync",
+    "sdd-integrate",
+}  # sdd-integrate: push от бота в main — только в GitLab
+STAND = (
+    sdd.config().get("project", {}).get("name") or sdd.project_name()
+)  # имя стенда из sdd.toml, не из SDD_PROJECT env
 NETWORK = os.environ.get("SDD_CI_NETWORK", f"{STAND}_default")
 PIP_VOLUME = os.environ.get("SDD_CI_PIP_VOLUME", f"{STAND}-ci-pip")
 
@@ -46,7 +55,7 @@ def parse_ci(text: str) -> dict:
     top: dict[str, dict] = {}
     cur = None
     sub = None
-    rule_key = None   # ключ правила, под которым идут строки блочного списка (`exists:` без значения)
+    rule_key = None  # ключ правила, под которым идут строки блочного списка (`exists:` без значения)
     for raw in text.splitlines():
         line = raw.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
@@ -60,7 +69,7 @@ def parse_ci(text: str) -> dict:
         if cur is None:
             continue
         s = line.strip()
-        if cur == "variables" and indent == 2 and ":" in s:   # верхнеуровневый блок variables
+        if cur == "variables" and indent == 2 and ":" in s:  # верхнеуровневый блок variables
             k, v = s.split(":", 1)
             top[cur]["variables"][k.strip()] = _yaml_scalar(v.strip())
             continue
@@ -81,7 +90,7 @@ def parse_ci(text: str) -> dict:
             top[cur][sub].append(_yaml_scalar(s[2:].strip()))
         elif sub == "rules":
             rule_key = _rule_line(top[cur]["rules"], indent, s, rule_key)
-    for job in top.values():   # `exists:` без единого шаблона судить не по чему — правило как без `exists`
+    for job in top.values():  # `exists:` без единого шаблона судить не по чему — правило как без `exists`
         for rule in job["rules"]:
             if not rule["exists"]:
                 rule["exists"] = None
@@ -132,7 +141,7 @@ def exists_matches(pattern: str, clone: Path) -> bool:
     pat = pattern.strip().lstrip("/")
     if not pat:
         return False
-    opts = {"case_sensitive": True} if sys.version_info >= (3, 12) else {}   # GitLab различает регистр
+    opts = {"case_sensitive": True} if sys.version_info >= (3, 12) else {}  # GitLab различает регистр
     try:
         for hit in clone.glob(pat, **opts):
             rel = hit.relative_to(clone)
@@ -161,7 +170,7 @@ def exists_skip(rules: list[dict], clone: Path) -> list[str] | None:
 
 def _yaml_scalar(v: str) -> str:
     v = v.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "'"):
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
         return v[1:-1]
     return re.sub(r"\s+#.*$", "", v)
 
@@ -169,34 +178,65 @@ def _yaml_scalar(v: str) -> str:
 def job_plan(ci: dict, name: str) -> dict:
     job = ci[name]
     base = ci.get(job["extends"]) if job["extends"] else None
-    before = (base["before_script"] if base and base["before_script"] else ci.get("default", {}).get("before_script", []))
-    variables = {**ci.get("variables", {}).get("variables", {}), **(base["variables"] if base else {}), **job["variables"]}
-    rules = job["rules"] or (base["rules"] if base else [])   # `extends` отдаёт правила, если у джоба своих нет
+    before = base["before_script"] if base and base["before_script"] else ci.get("default", {}).get("before_script", [])
+    variables = {
+        **ci.get("variables", {}).get("variables", {}),
+        **(base["variables"] if base else {}),
+        **job["variables"],
+    }
+    rules = job["rules"] or (base["rules"] if base else [])  # `extends` отдаёт правила, если у джоба своих нет
     return {"name": name, "before_script": before, "script": job["script"], "variables": variables, "rules": rules}
 
 
 def job_names(ci: dict) -> list[str]:
-    return [k for k, v in ci.items() if v["script"] and not k.startswith(".") and k not in ("default", "variables", "stages")]
+    return [
+        k
+        for k, v in ci.items()
+        if v["script"] and not k.startswith(".") and k not in ("default", "variables", "stages")
+    ]
 
 
 def prepare_clone(repo: Path, work: Path) -> dict[str, str]:
     """Клон с LF. Ветки remote видны в исходном репозитории и могут отсутствовать в клоне."""
     subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "-q", "--no-local", str(repo), str(work)], check=True)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True).stdout.strip()
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True
+    ).stdout.strip()
     target = hooks.default_branch(cwd=str(repo))
     ref = hooks.remote_default_ref(cwd=str(repo)) or f"refs/heads/{target}"
     base = hooks.git("merge-base", ref, head, cwd=str(repo), check=False).strip()
     subprocess.run(["git", "branch", "-q", "--track", target, f"origin/{target}"], cwd=work, capture_output=True)
-    return {"CI_COMMIT_SHA": head, "CI_MERGE_REQUEST_DIFF_BASE_SHA": base, "CI_COMMIT_BEFORE_SHA": base,
-            "CI_PIPELINE_SOURCE": "merge_request_event", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": target,
-            "CI_PIPELINE_ID": "local", "CI_PROJECT_DIR": "/work", "GIT_DEPTH": "0",
-            "CI": "true", "GITLAB_CI": "true"}
+    return {
+        "CI_COMMIT_SHA": head,
+        "CI_MERGE_REQUEST_DIFF_BASE_SHA": base,
+        "CI_COMMIT_BEFORE_SHA": base,
+        "CI_PIPELINE_SOURCE": "merge_request_event",
+        "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": target,
+        "CI_PIPELINE_ID": "local",
+        "CI_PROJECT_DIR": "/work",
+        "GIT_DEPTH": "0",
+        "CI": "true",
+        "GITLAB_CI": "true",
+    }
 
 
 def run_job(plan: dict, work: Path, env: dict[str, str], image: str) -> tuple[int, float, str]:
     script = "\n".join(["set -e"] + plan["before_script"] + plan["script"])
-    cmd = ["docker", "run", "--rm", "--network", NETWORK, "-v", f"{work.as_posix()}:/work", "-v", f"{PIP_VOLUME}:/root/.cache/pip",
-           "-w", "/work", "-e", "PIP_CACHE_DIR=/root/.cache/pip"]
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        NETWORK,
+        "-v",
+        f"{work.as_posix()}:/work",
+        "-v",
+        f"{PIP_VOLUME}:/root/.cache/pip",
+        "-w",
+        "/work",
+        "-e",
+        "PIP_CACHE_DIR=/root/.cache/pip",
+    ]
     for k, v in env.items():
         cmd += ["-e", f"{k}={v}"]
     cmd += [image, "sh", "-c", script]
@@ -209,25 +249,32 @@ def cleanup_project(project: str) -> None:
     """Вычистить изолированный проект стенда: координация (Postgres) и граф (FalkorDB)."""
     try:
         import psycopg
+
         # Координация здесь НУЖНА (`warn=True`): без неё чистка проекта стенда не делается вовсе, и шаг
         # обязан сказать об этом, а не промолчать.
         dsn = sdd.coord_dsn(warn=True)
         if dsn:
             with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as c:
-                for table, col in (("events", "project"), ("leases", "project"), ("completed", "project"),
-                                   ("coord_seq", "namespace"), ("idempotency", "project")):
+                for table, col in (
+                    ("events", "project"),
+                    ("leases", "project"),
+                    ("completed", "project"),
+                    ("coord_seq", "namespace"),
+                    ("idempotency", "project"),
+                ):
                     c.execute(f"DELETE FROM {table} WHERE {col} LIKE %s", (project + "%",))
     except Exception as exc:
-        print(f"[warn] очистка координации: {exc}")
+        print(tr("ci_local.cleanup_project.1", "[warn] очистка координации: {exc}", exc=exc))
     try:
         from falkordb import FalkorDB
-        host, port, password = sdd.stand_graph_contour()   # граф стенда, не [graph] toml
+
+        host, port, password = sdd.stand_graph_contour()  # граф стенда, не [graph] toml
         db = FalkorDB(host=host, port=port, password=password)
         for name in db.list_graphs():
             if name.startswith(project):
                 db.select_graph(name).delete()
     except Exception as exc:
-        print(f"[warn] очистка графа: {exc}")
+        print(tr("ci_local.cleanup_project.2", "[warn] очистка графа: {exc}", exc=exc))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -236,35 +283,72 @@ def main(argv: list[str] | None = None) -> int:
     verbose = "-v" in args
     args = [a for a in args if a != "-v"]
     if shutil.which("docker") is None:
-        print("docker не найден — ci-local требует Docker (compose-стенд)"); return 2
-    dirty = subprocess.run(["git", "status", "--porcelain"], cwd=sdd.REPO, capture_output=True, text=True).stdout.strip()
+        print(tr("ci_local.main.1", "docker не найден — ci-local требует Docker (compose-стенд)"))
+        return 2
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=sdd.REPO, capture_output=True, text=True
+    ).stdout.strip()
     if dirty:
-        print(f"[warn] рабочее дерево не чистое ({len(dirty.splitlines())} файлов): ci-local проверяет ЗАКОММИЧЕННОЕ состояние (клон HEAD)")
+        print(
+            tr(
+                "ci_local.main.2",
+                "[warn] рабочее дерево не чистое ({len} файлов): ci-local проверяет ЗАКОММИЧЕННОЕ состояние (клон HEAD)",
+                len=len(dirty.splitlines()),
+            )
+        )
     with tempfile.TemporaryDirectory(prefix="sdd-ci-local-") as tmp:
         work = Path(tmp) / "repo"
         return run_clone(work, prepare_clone(sdd.REPO, work), args, verbose)
 
 
+def _gates_skipped(output: str) -> bool:
+    return bool(re.search(r"(?m)^gates (?:check|emit): \[gates\] mode = approvals(?:\s|$)", output))
+
+
 def run_clone(work: Path, ci_env: dict[str, str], args: list[str], verbose: bool) -> int:
-    print(f"ci-local: коммит {ci_env['CI_COMMIT_SHA']}")
+    print(tr("ci_local.run_clone.1", "ci-local: коммит {CI_COMMIT_SHA}", CI_COMMIT_SHA=ci_env["CI_COMMIT_SHA"]))
     try:
         ci = parse_ci((work / ".gitlab-ci.yml").read_text(encoding="utf-8"))
     except (OSError, UnicodeError):
-        print("не удалось прочитать .gitlab-ci.yml из клона в UTF-8")
+        print(tr("ci_local.run_clone.2", "не удалось прочитать .gitlab-ci.yml из клона в UTF-8"))
         return 2
     names = args or [n for n in job_names(ci) if n not in DEFAULT_SKIP]
     unknown = [n for n in names if n not in ci]
     if unknown:
-        print(f"неизвестные джобы: {', '.join(unknown)}; доступны: {', '.join(job_names(ci))}"); return 2
+        print(
+            tr(
+                "ci_local.run_clone.3",
+                "неизвестные джобы: {value1}; доступны: {value2}",
+                value1=", ".join(unknown),
+                value2=", ".join(job_names(ci)),
+            )
+        )
+        return 2
     image = ci.get("variables", {}).get("variables", {}).get("PYTHON_IMAGE", "python:3.12-slim")
     project = f"ci-local-{uuid.uuid4().hex[:8]}"
     coord_host, graph_host = f"{STAND}-coord-db", f"{STAND}-graph-db"
     coord_dsn = os.environ.get("SDD_CI_COORD_DSN", f"postgresql://sdd:sdd@{coord_host}:5432/sdd_coord")
-    stand = {"SDD_COORD_DSN": coord_dsn,
-             "SDD_CONFORMANCE_DSN": coord_dsn,   # services: не поднимаются — conformance идёт в Postgres стенда (своя схема)
-             "FALKOR_HOST": os.environ.get("SDD_CI_FALKOR_HOST", graph_host), "FALKOR_PORT": "6379",
-             "SDD_PROJECT": project, "SDD_GATES_MODE": os.environ.get("SDD_GATES_MODE", ""), "PYTHONIOENCODING": "utf-8"}
-    print(f"ci-local: образ {image}, сеть {NETWORK}, проект {project}, клон {work}")
+    stand = {
+        "SDD_COORD_DSN": coord_dsn,
+        "SDD_CONFORMANCE_DSN": coord_dsn,  # services: не поднимаются — conformance идёт в Postgres стенда (своя схема)
+        "FALKOR_HOST": os.environ.get("SDD_CI_FALKOR_HOST", graph_host),
+        "FALKOR_PORT": "6379",
+        "SDD_PROJECT": project,
+        "SDD_GATES_MODE": os.environ.get("SDD_GATES_MODE", ""),
+        "PYTHONIOENCODING": "utf-8",
+    }
+    if os.environ.get("SDD_LANG") in LANGUAGES:
+        stand["SDD_LANG"] = os.environ["SDD_LANG"]
+    print(
+        tr(
+            "ci_local.run_clone.4",
+            "ci-local: образ {image}, сеть {NETWORK}, проект {project}, клон {work}",
+            image=image,
+            NETWORK=NETWORK,
+            project=project,
+            work=work,
+        )
+    )
     results = []
     skipped: list[str] = []
     rows: list[tuple[str, str, str]] = []
@@ -276,7 +360,14 @@ def run_clone(work: Path, ci_env: dict[str, str], args: list[str], verbose: bool
             if patterns is not None:
                 skipped.append(name)
                 rows.append((name, "SKIP", "—"))
-                print(f"[SKIP] {name}: rules: exists не совпало в клоне ({', '.join(patterns)})")
+                print(
+                    tr(
+                        "ci_local.run_clone.5",
+                        "[SKIP] {name}: rules: exists не совпало в клоне ({value2})",
+                        name=name,
+                        value2=", ".join(patterns),
+                    )
+                )
                 continue
             script = "\n".join(plan["before_script"] + plan["script"])
             if re.search(r"\$\{?CI_(MERGE_REQUEST_DIFF_BASE_SHA|COMMIT_BEFORE_SHA)\b", script):
@@ -284,8 +375,27 @@ def run_clone(work: Path, ci_env: dict[str, str], args: list[str], verbose: bool
                 target = ci_env["CI_MERGE_REQUEST_TARGET_BRANCH_NAME"]
                 if not base or base == ci_env["CI_COMMIT_SHA"]:
                     status = "NOOP" if base else "FAIL"
-                    reason = "пустой диапазон" if base else "не удалось определить общую базу"
-                    print(f"[{status}] {name}: {reason} с веткой {target}")
+                    reason = (
+                        tr(
+                            "ci_local.run_clone.6",
+                            "пустой диапазон",
+                        )
+                        if base
+                        else tr(
+                            "ci_local.run_clone.7",
+                            "не удалось определить общую базу",
+                        )
+                    )
+                    print(
+                        tr(
+                            "ci_local.run_clone.8",
+                            "[{status}] {name}: {reason} с веткой {target}",
+                            status=status,
+                            name=name,
+                            reason=reason,
+                            target=target,
+                        )
+                    )
                     results.append((name, 0 if base else 1, 0.0, bool(base)))
                     rows.append((name, status, "—"))
                     continue
@@ -293,18 +403,38 @@ def run_clone(work: Path, ci_env: dict[str, str], args: list[str], verbose: bool
             env = {k: v for k, v in env.items() if k not in ("PIP_CACHE_DIR",)}
             started = True
             rc, dt, out = run_job(plan, work, env, image)
-            noop = rc == 0 and ("проверка по git пропущена" in out or "не запускается" in out)
+            noop = rc == 0 and _gates_skipped(out)
             results.append((name, rc, dt, noop))
-            rows.append((name, "NOOP" if noop else "PASS" if rc == 0 else "FAIL", f"{dt:.0f} с"))
-            print(f"[{'NOOP' if noop else 'PASS' if rc == 0 else 'FAIL'}] {name} ({dt:.0f} с)")
+            rows.append(
+                (
+                    name,
+                    "NOOP" if noop else "PASS" if rc == 0 else "FAIL",
+                    tr("ci_local.run_clone.11", "{dt:.0f} с", dt=dt),
+                )
+            )
+            print(
+                tr(
+                    "ci_local.run_clone.12",
+                    "[{value1}] {name} ({dt:.0f} с)",
+                    value1="NOOP" if noop else "PASS" if rc == 0 else "FAIL",
+                    name=name,
+                    dt=dt,
+                )
+            )
             if noop:
-                print("    [warn] джоб выполнился как no-op (в GitLab его rules требуют переменную, например SDD_GATES_MODE=mr) — не считается зелёным")
+                print(
+                    tr(
+                        "ci_local.run_clone.13",
+                        "    [warn] джоб выполнился как no-op (в GitLab его rules требуют переменную, например "
+                        "SDD_GATES_MODE=mr) — не считается зелёным",
+                    )
+                )
             if rc != 0 or verbose:
                 print("\n".join("    " + ln for ln in out.strip().splitlines()[-40:]))
     finally:
         if started:
             cleanup_project(project)
-    print("\n| job | статус | время |\n|---|---|---|")
+    print(tr("ci_local.run_clone.14", "\n| job | статус | время |\n|---|---|---|"))
     for name, status, took in rows:
         print(f"| {name} | {status} | {took} |")
     failed = [n for n, rc, _, _ in results if rc != 0]
@@ -319,10 +449,17 @@ def summary_line(results: list[tuple[str, int, float, bool]], skipped: list[str]
     пропущено всё, выглядел бы зелёным без единого исполненного джоба."""
     failed = [n for n, rc, _, _ in results if rc != 0]
     noops = [n for n, _, _, noop in results if noop]
-    return (f"{len(results) - len(failed) - len(noops)}/{len(results)} джобов зелёные"
-            + (f"; FAIL: {', '.join(failed)}" if failed else "")
-            + (f"; no-op: {', '.join(noops)}" if noops else "")
-            + (f"; SKIP: {', '.join(skipped)}" if skipped else ""))
+    return (
+        tr(
+            "ci_local.summary_line.1",
+            "{value1}/{len} джобов зелёные",
+            value1=len(results) - len(failed) - len(noops),
+            len=len(results),
+        )
+        + (f"; FAIL: {', '.join(failed)}" if failed else "")
+        + (f"; no-op: {', '.join(noops)}" if noops else "")
+        + (f"; SKIP: {', '.join(skipped)}" if skipped else "")
+    )
 
 
 if __name__ == "__main__":

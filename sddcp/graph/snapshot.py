@@ -1,23 +1,37 @@
 """`sdd graph snapshot [--out]` — самодостаточный HTML графа (без БД: данные из файлов SDD)."""
+
 from __future__ import annotations
 
 import datetime
 import json
+import re
 from pathlib import Path
 
 from ..core import common as sdd
+from ..i18n import doc_text, languages, tr
 from .ingest import Model
 
 PALETTE = {
-    "Spec": "#177E63", "Requirement": "#5BA98F", "Task": "#6E9BC9", "ADR": "#B0611A",
-    "Resource": "#3D6FA8", "KPI": "#8244A8", "Persona": "#A8447E", "NonGoal": "#71767B",
-    "Principle": "#8A8F4A", "Constraint": "#4A8F8A", "Risk": "#B04A4A", "OpenQuestion": "#9A8F71",
-    "Initiative": "#5B4AA8", "Lesson": "#C29224", "Incident": "#8C2F2F",
+    "Spec": "#177E63",
+    "Requirement": "#5BA98F",
+    "Task": "#6E9BC9",
+    "ADR": "#B0611A",
+    "Resource": "#3D6FA8",
+    "KPI": "#8244A8",
+    "Persona": "#A8447E",
+    "NonGoal": "#71767B",
+    "Principle": "#8A8F4A",
+    "Constraint": "#4A8F8A",
+    "Risk": "#B04A4A",
+    "OpenQuestion": "#9A8F71",
+    "Initiative": "#5B4AA8",
+    "Lesson": "#C29224",
+    "Incident": "#8C2F2F",
 }
 
 TEMPLATE = """<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Граф знаний SDD — снапшот</title>
+<html lang="__LANG__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
 <style>
   body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:#F6F7F4;color:#202A31}
   @media (prefers-color-scheme:dark){body{background:#131A20;color:#E3E9E5}#panel{background:#1A232B!important;border-color:#2C3944!important}}
@@ -28,7 +42,7 @@ TEMPLATE = """<!doctype html>
   #panel{position:fixed;right:12px;top:56px;max-width:320px;background:#fff;border:1px solid #D8DED6;border-radius:8px;padding:10px 14px;font-size:12.5px;display:none;box-shadow:0 4px 14px rgba(0,0,0,.12)}
   #panel .mono{font-family:Consolas,monospace;font-size:11.5px;opacity:.75}
 </style></head><body>
-<header><b>Граф знаний SDD</b><span>снапшот: __INGESTED__ · узлов: __NN__ · рёбер: __NE__</span><span id="legend"></span></header>
+<header><b>__HEADING__</b><span>__SUMMARY__</span><span id="legend"></span></header>
 <canvas id="cv"></canvas><div id="panel"></div>
 <script>
 const NODES=__NODES__,EDGES=__EDGES__,COLOR=__COLORS__;
@@ -93,21 +107,39 @@ def script_json(obj) -> str:
 
 def model_nodes_edges(model: Model, resolved) -> tuple[list[dict], list[dict]]:
     """Узлы и рёбра снапшота из модели — отдельно от сборки HTML, чтобы тест сверял их с тем, что уехало в страницу."""
-    nodes = [{"id": p.get("id"), "label": label,
-              "title": (p.get("title") or p.get("text") or p.get("name") or "")[:120],
-              "status": p.get("status", ""), "source": p.get("source", "")}
-             for label, p in model.nodes.values()]
+    nodes = [
+        {
+            "id": p.get("id"),
+            "label": label,
+            "title": (p.get("title") or p.get("text") or p.get("name") or "")[:120],
+            "status": p.get("status", ""),
+            "source": p.get("source", ""),
+        }
+        for label, p in model.nodes.values()
+    ]
     edges = [{"from": s, "rel": r, "to": d} for s, r, d in resolved]
     return nodes, edges
 
 
 def render(nodes: list[dict], edges: list[dict], ingested: str | None = None) -> str:
     """HTML снапшота по уже собранным узлам и рёбрам. Один сборщик на команду и на тесты."""
-    return (TEMPLATE.replace("__NODES__", script_json(nodes))
-            .replace("__EDGES__", script_json(edges))
-            .replace("__COLORS__", script_json(PALETTE))
-            .replace("__INGESTED__", ingested or datetime.datetime.now().isoformat(timespec="minutes"))
-            .replace("__NN__", str(len(nodes))).replace("__NE__", str(len(edges))))
+    parts = {
+        "LANG": languages().project,
+        "TITLE": doc_text("graph.snapshot.title", "Граф знаний SDD — снапшот"),
+        "HEADING": doc_text("graph.snapshot.heading", "Граф знаний SDD"),
+        "SUMMARY": doc_text(
+            "graph.snapshot.summary",
+            "снапшот: {time} · узлов: {nodes} · рёбер: {edges}",
+            time=ingested or datetime.datetime.now().isoformat(timespec="minutes"),
+            nodes=len(nodes),
+            edges=len(edges),
+        ),
+        "NODES": script_json(nodes),
+        "EDGES": script_json(edges),
+        "COLORS": script_json(PALETTE),
+    }
+    # Имена узлов могут содержать маркеры. Подставляем только в исходный шаблон.
+    return re.sub(r"__([A-Z]+)__", lambda m: parts[m[1]], TEMPLATE)
 
 
 def snapshot(out: str) -> int:
@@ -117,5 +149,13 @@ def snapshot(out: str) -> int:
     html = render(nodes, edges)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(html, encoding="utf-8")
-    print(f"Снапшот: {out} ({len(nodes)} узлов, {len(edges)} рёбер)")
+    print(
+        tr(
+            "graph.snapshot.snapshot.1",
+            "Снапшот: {out} ({len} узлов, {len_2} рёбер)",
+            out=out,
+            len=len(nodes),
+            len_2=len(edges),
+        )
+    )
     return 0

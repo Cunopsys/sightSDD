@@ -3,15 +3,37 @@
 # Включение: git config core.hooksPath githooks
 # Исполнитель не найден — отказ с починкой, а не пропуск: хук, молча выходящий с 0, работает как --no-verify,
 # о котором никто не знает. Единственная дверь мимо проверки — явный git commit --no-verify.
+hook_language=ru
+if [ -r "${0%/*}/language.sh" ]; then . "${0%/*}/language.sh"; fi
 ARG="$1"
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || ROOT=.
-cd "$ROOT" || { echo "hook pre-commit: корень репозитория $ROOT недоступен — проверка не выполнена" >&2; exit 1; }
+cd "$ROOT" || {
+  if [ "$hook_language" = en ]; then
+    echo "hook pre-commit: cannot enter repository root $ROOT — check failed" >&2
+  else
+    echo "hook pre-commit: корень репозитория $ROOT недоступен — проверка не выполнена" >&2
+  fi
+  exit 1
+}
 if [ -f "$ROOT/sddcp/__main__.py" ]; then
   for PY in python3 python py; do
     command -v "$PY" >/dev/null 2>&1 && "$PY" -c "import sddcp" >/dev/null 2>&1 && exec "$PY" -m sddcp hook pre-commit "$ARG"
   done
 fi
 command -v sdd >/dev/null 2>&1 && exec sdd hook pre-commit "$ARG"
-echo "hook pre-commit: нет ни python с пакетом sddcp, ни sdd в PATH — проверка не выполнена, хук отказывает." >&2
-echo "  Почините: pip install -e \".[all]\" в корне проекта (даёт и sdd, и python -m sddcp)." >&2
+if [ "$hook_language" = en ]; then
+  echo "hook pre-commit: no Python with sddcp or sdd on PATH — the hook cannot run the check and refuses to proceed." >&2
+  if [ -f sddcp/__main__.py ] && [ -f pyproject.toml ]; then
+    echo '  Run pip install -e ".[all]" in the project root to enable sdd and python -m sddcp.' >&2
+  else
+    echo "  Activate the environment that puts sdd on PATH for Git or your IDE." >&2
+  fi
+else
+  echo "hook pre-commit: нет ни python с пакетом sddcp, ни sdd в PATH — проверка не выполнена, хук отказывает." >&2
+  if [ -f sddcp/__main__.py ] && [ -f pyproject.toml ]; then
+    echo "  Почините: pip install -e \".[all]\" в корне проекта (даёт и sdd, и python -m sddcp)." >&2
+  else
+    echo "  Активируйте окружение, в котором Git или ваша IDE найдёт sdd в PATH." >&2
+  fi
+fi
 exit 1

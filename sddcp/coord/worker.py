@@ -15,8 +15,10 @@
 перештамповка строк evidence после rebase и полная проверка перехода «готово к влитию» — лиза
 жива, голова совпадает, гейт зелёный. У каждого шага отдельное условие успеха.
 """
+
 from __future__ import annotations
 
+import os
 import subprocess
 
 from ..core.hooks import (
@@ -27,6 +29,7 @@ from ..core.hooks import (
     range_base,
     remote_base_sha,
 )
+from ..i18n import Languages, doc_text, languages, tr, using
 
 CONFLICT = "conflict"
 GATES_RED = "gates_red"
@@ -37,8 +40,11 @@ REMOTE_AHEAD = "remote_ahead"
 EVIDENCE_LOST = "evidence_not_in_history"
 EVIDENCE_CODE_CHANGED = "evidence_code_changed"
 EVIDENCE_WITHOUT_FINGERPRINT = "evidence_without_fingerprint"
-TRANSFER_REFUSALS = {"code_changed": EVIDENCE_CODE_CHANGED, "no_fingerprint": EVIDENCE_WITHOUT_FINGERPRINT,
-                     "fingerprint_error": GIT_BROKEN}
+TRANSFER_REFUSALS = {
+    "code_changed": EVIDENCE_CODE_CHANGED,
+    "no_fingerprint": EVIDENCE_WITHOUT_FINGERPRINT,
+    "fingerprint_error": GIT_BROKEN,
+}
 """Отказ переноса штампа (`kind` ответа `amend_evidence_sha`) → код ответа воркера. Строки прогона нет вовсе — не
 отказ переноса, а `EVIDENCE_LOST`: различать их обязан код, а не текст."""
 
@@ -78,14 +84,23 @@ def restamp_evidence(spec: str, cwd: str | None = None) -> dict:
             return {"ok": False, "reason": GIT_BROKEN, "detail": (add.stderr or add.stdout).strip()[:300]}
         # обычный коммит, с хуками: docs-only трейлеров не требует (hooks.check_message), а обходить
         # проверки ради удобства воркера нельзя — влитие и так спорный момент, чтобы ещё и без хуков
-        msg = f"docs({spec}): evidence — перештамповка строк прогонов после rebase очередью"
+        msg = doc_text(
+            "coord.worker.restamp_evidence.1",
+            "docs({spec}): evidence — перештамповка строк прогонов после rebase очередью",
+            spec=spec,
+        )
         com = _git("commit", "-m", msg, cwd=cwd)
         if com.returncode != 0:
             return {"ok": False, "reason": GIT_BROKEN, "detail": (com.stderr or com.stdout).strip()[:300]}
     res = evidence_freshness(sdd_common.SPECS_DIR / spec, tuple(suites))
     if res["kind"] != "ok":
-        return {"ok": False, "reason": EVIDENCE_LOST, "detail": res["message"][:300],
-                "kind": res["kind"], "amended": bool(out.get("amended"))}
+        return {
+            "ok": False,
+            "reason": EVIDENCE_LOST,
+            "detail": res["message"][:300],
+            "kind": res["kind"],
+            "amended": bool(out.get("amended")),
+        }
     return {"ok": True, "amended": bool(out.get("amended")), "line": out.get("line", "")}
 
 
@@ -106,6 +121,7 @@ def gate_result(base: str, head: str) -> dict:
     Те же ответчики, что у `gates.check` (`commits`, `parse_status_changes`, `final_status_changes`,
     `violations`), — второй реализации правил приёмки здесь нет и быть не должно."""
     from ..core import gates
+
     # default-ветка могла уйти вперёд между fetch и прогоном: база — общий предок, и она ВОЗВРАЩАЕТСЯ
     # наружу, чтобы `process` записал в заявку ту базу, против которой реально шли проверки.
     # Подменять `base` до `rebase_onto` нельзя: перебазировать надо на настоящую голову remote.
@@ -115,10 +131,16 @@ def gate_result(base: str, head: str) -> dict:
     final = gates.final_status_changes(base, head)
     bad = gates.violations(changes, final, base=base, cs=cs, head=head)
     gate_commits = [c for c in changes if c.new in gates.GATE_STATUSES]
-    return {"ok": not bad, "commits": len(cs), "status_changes": len(changes),
-            "documents": len(final), "gates": len(gate_commits), "base": base,
-            "requested_base": requested,     # None — подмены не было; иначе названа запрошенная база
-            "violations": bad[:20]}          # хвост длинного списка режется: причина нужна, а не том
+    return {
+        "ok": not bad,
+        "commits": len(cs),
+        "status_changes": len(changes),
+        "documents": len(final),
+        "gates": len(gate_commits),
+        "base": base,
+        "requested_base": requested,  # None — подмены не было; иначе названа запрошенная база
+        "violations": bad[:20],
+    }  # хвост длинного списка режется: причина нужна, а не том
 
 
 def _git(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess:
@@ -129,8 +151,17 @@ def _git(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess:
     превращает сбой в правдоподобный результат: чтение `rev-parse` одним `stdout` приняло бы сбой за
     «голова пустая» — то есть за успех.
     Головы читаются через `read_head`, где проверка одна на всех."""
-    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=600, cwd=cwd)
+    # Текст отказа дочернего хука Git может стать общей причиной отклонения заявки.
+    return subprocess.run(
+        ["git", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+        cwd=cwd,
+        env={**os.environ, "SDD_LANG": languages().project},
+    )
 
 
 def read_head(cwd: str | None = None, rev: str = "HEAD") -> dict:
@@ -142,9 +173,12 @@ def read_head(cwd: str | None = None, rev: str = "HEAD") -> dict:
     p = _git("rev-parse", rev, cwd=cwd)
     sha = p.stdout.strip()
     if p.returncode != 0 or not sha:
-        return {"ok": False, "reason": GIT_BROKEN,
-                "detail": f"rev-parse {rev}: rc {p.returncode}, "
-                          f"{(p.stderr or p.stdout).strip()[:200] or 'пустой вывод без ошибки'}"}
+        return {
+            "ok": False,
+            "reason": GIT_BROKEN,
+            "detail": f"rev-parse {rev}: rc {p.returncode}, "
+            f"{(p.stderr or p.stdout).strip()[:200] or tr('coord.worker.read_head.empty', 'пустой вывод без ошибки')}",
+        }
     return {"ok": True, "head": sha}
 
 
@@ -159,14 +193,14 @@ def rebase_onto(base: str, head_sha: str, cwd: str | None = None) -> dict:
         return {"ok": False, "reason": GIT_BROKEN, "detail": (co.stderr or co.stdout).strip()[:300]}
     reb = _git("rebase", base, cwd=cwd)
     if reb.returncode != 0:
-        files = [f.strip() for f in
-                 _git("diff", "--name-only", "--diff-filter=U", cwd=cwd).stdout.splitlines() if f.strip()]
+        files = [
+            f.strip() for f in _git("diff", "--name-only", "--diff-filter=U", cwd=cwd).stdout.splitlines() if f.strip()
+        ]
         _git("rebase", "--abort", cwd=cwd)
-        return {"ok": False, "reason": CONFLICT, "files": files,
-                "detail": (reb.stderr or reb.stdout).strip()[:300]}
+        return {"ok": False, "reason": CONFLICT, "files": files, "detail": (reb.stderr or reb.stdout).strip()[:300]}
     got = read_head(cwd)
     if not got["ok"]:
-        return got                     # голова после rebase не прочитана: что перебазировано — неизвестно
+        return got  # голова после rebase не прочитана: что перебазировано — неизвестно
     return {"ok": True, "head": got["head"], "rebased": got["head"] != head_sha}
 
 
@@ -190,8 +224,9 @@ HEAD_MOVED = "head_moved"
 NO_SOURCE_BRANCH = "no_source_branch"
 
 
-def ready_to_merge(svc, mr: dict, source_branch: str | None = None, gate: dict | None = None,
-                   cwd: str | None = None) -> dict:
+def ready_to_merge(
+    svc, mr: dict, source_branch: str | None = None, gate: dict | None = None, cwd: str | None = None
+) -> dict:
     """Проверка перехода «готово к влитию» состоянием, а не текстом.
 
     Три условия, каждое со своей причиной отказа: лиза жива, голова ветки совпадает с `head_sha`
@@ -204,8 +239,15 @@ def ready_to_merge(svc, mr: dict, source_branch: str | None = None, gate: dict |
     делает бэкенд под lock'ом."""
     lease_id = mr.get("lease_id")
     if lease_id and not svc.lease_alive(lease_id):
-        return {"ok": False, "reason": LEASE_DEAD,
-                "detail": f"лиза {str(lease_id)[:8]} не жива — работа за заявкой никем не держится"}
+        return {
+            "ok": False,
+            "reason": LEASE_DEAD,
+            "detail": tr(
+                "coord.worker.ready_to_merge.1",
+                "лиза {value1} не жива — работа за заявкой никем не держится",
+                value1=str(lease_id)[:8],
+            ),
+        }
     if source_branch:
         # rc≠0 здесь означает «ветки нет», и это ОТДЕЛЬНЫЙ отказ, а не молчаливый пропуск
         # проверки головы: иначе «ветка не та» и «ветки нет» слились бы в «совпало», и
@@ -213,13 +255,28 @@ def ready_to_merge(svc, mr: dict, source_branch: str | None = None, gate: dict |
         p = _git("rev-parse", "--verify", "--quiet", f"{source_branch}^{{commit}}", cwd=cwd)
         tip = p.stdout.strip()
         if p.returncode != 0 or not tip:
-            return {"ok": False, "reason": NO_SOURCE_BRANCH,
-                    "detail": f"ветка {source_branch} не читается: rc {p.returncode} — подтвердить "
-                              f"голову заявки нечем"}
+            return {
+                "ok": False,
+                "reason": NO_SOURCE_BRANCH,
+                "detail": tr(
+                    "coord.worker.ready_to_merge.2",
+                    "ветка {source_branch} не читается: rc {returncode} — подтвердить голову заявки нечем",
+                    source_branch=source_branch,
+                    returncode=p.returncode,
+                ),
+            }
         if tip != mr["head_sha"]:
-            return {"ok": False, "reason": HEAD_MOVED,
-                    "detail": f"ветка {source_branch}: {tip[:8]}, в заявке {mr['head_sha'][:8]} — "
-                              f"проверяли не то дерево, которое вливаем"}
+            return {
+                "ok": False,
+                "reason": HEAD_MOVED,
+                "detail": tr(
+                    "coord.worker.ready_to_merge.3",
+                    "ветка {source_branch}: {value2}, в заявке {value3} — проверяли не то дерево, которое вливаем",
+                    source_branch=source_branch,
+                    value2=tip[:8],
+                    value3=mr["head_sha"][:8],
+                ),
+            }
     if gate is not None and not gate.get("ok"):
         return {"ok": False, "reason": GATES_RED, "detail": "; ".join(gate.get("violations", [])[:3])}
     return {"ok": True}
@@ -289,31 +346,45 @@ def restore_tree(start: dict, expect_head: str, cwd: str | None = None) -> dict:
         co = _git("checkout", "--force", start["point"], cwd=cwd)
         if co.returncode != 0:
             return {"ok": False, "reason": GIT_BROKEN, "detail": (co.stderr or co.stdout).strip()[:300]}
-    except OSError as exc:                 # git недоступен: отказ прохода важнее неудачи возврата
+    except OSError as exc:  # git недоступен: отказ прохода важнее неудачи возврата
         return {"ok": False, "reason": GIT_BROKEN, "detail": str(exc)[:200]}
     return {"ok": True, "point": start["point"]}
 
 
-def _reject(svc, mr_id: str, reason: str, detail: str = "", gate: dict | None = None, *,
-            mr: dict, seen_state: str) -> dict:
+def _reject(
+    svc, mr_id: str, reason: str, detail: str = "", gate: dict | None = None, *, mr: dict, seen_state: str
+) -> dict:
     """Отказ — состояние с причиной, а не сообщение интегратору. Ключ идемпотентности свой у каждого
     перехода: все переходы идут одной операцией `mr_transition`, и общий ключ вернул бы сохранённый
     ответ первого перехода вместо применения второго (C8/C23).
 
     `mr` и `seen_state` — строка заявки и состояние, которое воркер ВИДЕЛ к этому моменту: `rejected`
     достижим и из `enqueued`, и из `tested`, поэтому предусловие называется явно, а не угадывается."""
-    out = svc.mr_transition(mr_id, "rejected", gate_result=gate, reason=f"{reason}: {detail}"[:300],
-                            idempotency_key=attempt_key(svc, mr_id, "rejected", mr),
-                            expected_state=seen_state)
+    out = svc.mr_transition(
+        mr_id,
+        "rejected",
+        gate_result=gate,
+        reason=f"{reason}: {detail}"[:300],
+        idempotency_key=attempt_key(svc, mr_id, "rejected", mr),
+        expected_state=seen_state,
+    )
     return {"ok": False, "reason": reason, "detail": detail, "transition": out}
 
 
-def process(svc, mr_id: str, branch: str | None = None, cwd: str | None = None,
-            source_branch: str | None = None) -> dict:
+def process(
+    svc, mr_id: str, branch: str | None = None, cwd: str | None = None, source_branch: str | None = None
+) -> dict:
     """Один проход очереди по одной заявке: rebase → гейты → fast-forward.
 
     Красный гейт и конфликт останавливают заявку в состоянии `rejected` с причиной — интегратор
     подключается только к ним. Зелёный путь не требует ни одного сообщения."""
+    # Причины отказов и результат гейта сохраняются вместе с заявкой и видны всей команде.
+    project = languages().project
+    with using(Languages(project, project)):
+        return _process(svc, mr_id, branch, cwd, source_branch)
+
+
+def _process(svc, mr_id, branch, cwd, source_branch):
     mr = svc.mr_get(mr_id)
     if mr is None:
         return {"ok": False, "reason": "unknown", "id": mr_id}
@@ -328,9 +399,18 @@ def process(svc, mr_id: str, branch: str | None = None, cwd: str | None = None,
     # остаётся на месте: лиза может истечь за время прогона.
     lease_id = mr.get("lease_id")
     if lease_id and not svc.lease_alive(lease_id):
-        return _reject(svc, mr_id, LEASE_DEAD,
-                       f"лиза {str(lease_id)[:8]} не жива — работа за заявкой никем не держится",
-                       mr=mr, seen_state=seen)
+        return _reject(
+            svc,
+            mr_id,
+            LEASE_DEAD,
+            tr(
+                "coord.worker.process.1",
+                "лиза {value1} не жива — работа за заявкой никем не держится",
+                value1=str(lease_id)[:8],
+            ),
+            mr=mr,
+            seen_state=seen,
+        )
     # куда возвращать дерево, если проход откажет: спрашивается ПОСЛЕ лизы, потому что
     # вопрос о лизе дерева не касается
     start = current_point(cwd)
@@ -338,8 +418,15 @@ def process(svc, mr_id: str, branch: str | None = None, cwd: str | None = None,
     # за время ожидания в очереди remote почти наверняка ушёл вперёд, и проверять надо против него
     base = current_base(cwd)
     if not base:
-        return _reject(svc, mr_id, NO_REMOTE_BASE, "ссылки remote-ветки нет — базу диапазона взять неоткуда",
-                       mr=mr, seen_state=seen)
+        return _reject(
+            svc,
+            mr_id,
+            NO_REMOTE_BASE,
+            tr("coord.worker.process.2", "ссылки remote-ветки нет — базу диапазона взять неоткуда"),
+            mr=mr,
+            seen_state=seen,
+        )
+
     def refuse(reason: str, detail: str = "", gate: dict | None = None, head_now: str = "") -> dict:
         """Отказ ПОСЛЕ успешного rebase: сначала вернуть дерево, потом записать причину.
 
@@ -349,7 +436,7 @@ def process(svc, mr_id: str, branch: str | None = None, cwd: str | None = None,
         out["restored"] = restored
         return out
 
-    left_at = ""                       # голова, которую проход оставил в дереве: ею же он и опознаётся
+    left_at = ""  # голова, которую проход оставил в дереве: ею же он и опознаётся
     try:
         reb = rebase_onto(base, mr["head_sha"], cwd)
         if not reb["ok"]:
@@ -366,22 +453,28 @@ def process(svc, mr_id: str, branch: str | None = None, cwd: str | None = None,
         # иначе влитое дерево окажется без нового штампа — ровно тот отказ, который перештамповка предотвращает
         head = reb["head"]
         if stamp.get("amended"):
-            got = read_head(cwd)       # не прочитали голову после штампа — гейтовать нечего
+            got = read_head(cwd)  # не прочитали голову после штампа — гейтовать нечего
             if not got["ok"]:
                 return refuse(got["reason"], got.get("detail", ""), head_now=left_at)
             head = left_at = got["head"]
         gate = gate_result(base, head)
     except (GitError, GitMissing) as exc:
-        if left_at:                    # дерево уже тронуто: отказ по исключению тоже возвращает его
+        if left_at:  # дерево уже тронуто: отказ по исключению тоже возвращает его
             return refuse(GIT_BROKEN, str(exc)[:300], head_now=left_at)
         return _reject(svc, mr_id, GIT_BROKEN, str(exc)[:300], mr=mr, seen_state=seen)
     # заявка обязана называть базу, против которой ШЛИ проверки, а не ту, что была при постановке — и не ту,
     # что взяли из remote: если default-ветка ушла вперёд, гейты считались от общего предка (gate["base"])
     # `tested_sha` — голова, на которой гейты ФАКТИЧЕСКИ шли (после rebase и перештамповки), а не
     # предъявленная при постановке: `head_sha` остаётся предъявленной, и её смысл не меняется
-    tested = svc.mr_transition(mr_id, "tested", gate_result=gate, base_sha=gate.get("base") or base,
-                               idempotency_key=attempt_key(svc, mr_id, "tested", mr),
-                               expected_state=seen, tested_sha=head)
+    tested = svc.mr_transition(
+        mr_id,
+        "tested",
+        gate_result=gate,
+        base_sha=gate.get("base") or base,
+        idempotency_key=attempt_key(svc, mr_id, "tested", mr),
+        expected_state=seen,
+        tested_sha=head,
+    )
     # Отказ ЭТОГО перехода означает, что заявку увёл другой воркер, пока мы гоняли гейты.
     # Возврат обязан проверяться здесь: иначе проигравший идёт дальше по СВОЕМУ локальному вердикту,
     # доходит до fast_forward() и узнаёт о проигрыше только на `merged` — то есть уже ПОСЛЕ влития.
@@ -390,17 +483,32 @@ def process(svc, mr_id: str, branch: str | None = None, cwd: str | None = None,
     if not tested.get("ok"):
         # отказ перехода — тоже отказ ПОСЛЕ перештамповки, и дерево возвращается здесь же;
         # состояние не переписываем (`_reject` неуместен): заявка принадлежит победителю
-        return {"ok": False, "reason": tested.get("reason", "transition_refused"), "id": mr_id,
-                "state": tested.get("state"), "transition": tested,
-                "restored": restore_tree(start, left_at, cwd)}
-    seen = "tested"                    # переход применён: дальше предусловием становится он, а не `enqueued`
+        return {
+            "ok": False,
+            "reason": tested.get("reason", "transition_refused"),
+            "id": mr_id,
+            "state": tested.get("state"),
+            "transition": tested,
+            "restored": restore_tree(start, left_at, cwd),
+        }
+    seen = "tested"  # переход применён: дальше предусловием становится он, а не `enqueued`
     if not gate["ok"]:
         return refuse(GATES_RED, "; ".join(gate["violations"][:3]), gate, head_now=left_at)
     # remote мог уйти вперёд ПОКА шли гейты — влить проверенное дерево против новой базы нельзя,
     # его никто не проверял. Отказ с причиной, а не «дожать»: заявка вернётся на повторный прогон.
-    after = current_base(cwd)          # один ответ на оба вопроса: сравнение и текст причины
+    after = current_base(cwd)  # один ответ на оба вопроса: сравнение и текст причины
     if after != base:
-        return refuse(REMOTE_AHEAD, f"{base[:8]} → {after[:8]} за время прогона", gate, head_now=left_at)
+        return refuse(
+            REMOTE_AHEAD,
+            tr(
+                "coord.worker.process.3",
+                "{value1} → {value2} за время прогона",
+                value1=base[:8],
+                value2=after[:8],
+            ),
+            gate,
+            head_now=left_at,
+        )
     # последний рубеж перед влитием — состояние, а не текст. Лиза могла истечь посреди прогона,
     # а голова ветки — уйти вперёд с момента постановки; узнать об этом надо ДО влития, а не после.
     ready = ready_to_merge(svc, mr, source_branch, gate, cwd)
@@ -413,12 +521,22 @@ def process(svc, mr_id: str, branch: str | None = None, cwd: str | None = None,
         return refuse(ff["reason"], ff.get("detail", ""), gate, head_now=left_at)
     # `merged_sha` — ответ самого влития (`fast_forward` читает голову после merge --ff-only), а не та
     # голова, которую мы собирались влить: если они разойдутся, строка обязана называть влитое
-    out = svc.mr_transition(mr_id, "merged", gate_result=gate, expected_head=mr["head_sha"],
-                            idempotency_key=attempt_key(svc, mr_id, "merged", mr),
-                            expected_state=seen, merged_sha=ff["head"])
+    out = svc.mr_transition(
+        mr_id,
+        "merged",
+        gate_result=gate,
+        expected_head=mr["head_sha"],
+        idempotency_key=attempt_key(svc, mr_id, "merged", mr),
+        expected_state=seen,
+        merged_sha=ff["head"],
+    )
     if not out.get("ok"):
         # заявка изменилась под воркером (гонка двух воркеров): влитие уже сделано, но
         # состояние принадлежит тому, кто успел — отказ возвращается как есть, без переписывания
-        return {"ok": False, "reason": out.get("reason", "transition_refused"), "transition": out,
-                "merged_head": ff["head"]}
+        return {
+            "ok": False,
+            "reason": out.get("reason", "transition_refused"),
+            "transition": out,
+            "merged_head": ff["head"],
+        }
     return {"ok": True, "id": mr_id, "head": ff["head"], "rebased": reb["rebased"], "gate": gate}

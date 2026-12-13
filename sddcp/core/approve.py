@@ -4,6 +4,7 @@
 approved (gate4 → done), индексы перегенерируются, граф пересобирается (best-effort),
 событие `spec_status` публикуется в координацию (best-effort).
 """
+
 from __future__ import annotations
 
 import datetime
@@ -11,6 +12,7 @@ import re
 import sys
 from pathlib import Path
 
+from ..i18n import Languages, languages, tr, using
 from . import common as sdd
 
 
@@ -28,18 +30,19 @@ def project_rows(target: str) -> list[dict]:
 
 def resolve_targets(target: str, gate: str | None):
     rows = project_rows(target)
-    if rows:   # реестр и инструкции — свои гейты: цена правки одной строки ≠ пере-approve gate1
+    if rows:  # реестр и инструкции — свои гейты: цена правки одной строки ≠ пере-approve gate1
         return [row["path"] for row in rows], rows[0]["record"], rows[0]["gate"]
     spec_dir = sdd.SPECS_DIR / target
     if not spec_dir.is_dir():
-        return {"error": f"спека specs/{target} не найдена"}
+        return {"error": tr("core.approve.resolve_targets.1", "спека specs/{target} не найдена", target=target)}
     if gate not in ORDERED_GATES:
-        return {"error": "для спеки укажите гейт: gate2, gate3 или gate4"}
+        return {"error": tr("core.approve.resolve_targets.2", "для спеки укажите гейт: gate2, gate3 или gate4")}
     gates, shown = profile_gates(target)
     if gates is None:
         return {"error": shown}
     approval_file = sdd.APPROVALS_DIR / f"{target}.md"
     from . import validate
+
     # Записи — разобранные заголовки, а не подстрока: «## gate2» в тексте note или в `--by` записью не является.
     recorded = {record.get("gate") for record in validate.approval_records(approval_file)}
     plan = spec_dir / "plan.md"
@@ -52,9 +55,17 @@ def resolve_targets(target: str, gate: str | None):
         doc = plan if earlier == "gate3" else sdd.main_doc(spec_dir)
         key = rel(doc)
         if not doc.exists():
-            if earlier == "gate3" and gate == "gate4":   # отсутствие плана перед gate4 судит проверка плана («файла нет»)
+            if (
+                earlier == "gate3" and gate == "gate4"
+            ):  # отсутствие плана перед gate4 судит проверка плана («файла нет»)
                 return True
-            return f"{gate} не ставится: документа гейта {earlier} нет ({key}) — сверять запись не с чем"
+            return tr(
+                "core.approve.passed.1",
+                "{gate} не ставится: документа гейта {earlier} нет ({key}) — сверять запись не с чем",
+                gate=gate,
+                earlier=earlier,
+                key=key,
+            )
         try:
             text = sdd.read_text(doc)
         except OSError:
@@ -63,17 +74,35 @@ def resolve_targets(target: str, gate: str | None):
         if state is None:
             return True
         if state == validate.RECORD_ABSENT:
-            return (f"{gate} не ставится: последняя запись {earlier} в approvals/{approval_file.name} не несёт хеша "
-                    f"{key} — `{validate.approve_command(approval_file, earlier)}`")
-        return f"{gate} не ставится: {validate.drift_message(key, earlier, approval_file, validate.doc_owner(doc))}"
+            return tr(
+                "core.approve.passed.2",
+                "{gate} не ставится: последняя запись {earlier} в approvals/{name} не несёт хеша {key} — `{value5}`",
+                gate=gate,
+                earlier=earlier,
+                name=approval_file.name,
+                key=key,
+                value5=validate.approve_command(approval_file, earlier),
+            )
+        return tr(
+            "core.approve.passed.3",
+            "{gate} не ставится: {value2}",
+            gate=gate,
+            value2=validate.drift_message(key, earlier, approval_file, validate.doc_owner(doc)),
+        )
 
-    problem = gate_order_problem(target, gate, gates, shown, passed=passed,
-                                 plan_status=lambda: sdd.status_of(sdd.read_text(plan)) or "" if plan.exists() else "")
+    problem = gate_order_problem(
+        target,
+        gate,
+        gates,
+        shown,
+        passed=passed,
+        plan_status=lambda: sdd.status_of(sdd.read_text(plan)) or "" if plan.exists() else "",
+    )
     if problem:
         return {"error": problem}
     doc = plan if gate == "gate3" else sdd.main_doc(spec_dir)
     if gate == "gate3" and not doc.exists():
-        return {"error": f"{rel(spec_dir)}/plan.md не существует"}
+        return {"error": tr("core.approve.resolve_targets.3", "{rel}/plan.md не существует", rel=rel(spec_dir))}
     return [doc], approval_file, gate
 
 
@@ -105,15 +134,26 @@ def profile_gates(spec_id: str, read=None) -> tuple[list[str] | None, str]:
     info = sdd.parse_spec_id(spec_id)
     cls = (info or {}).get("class")
     if not cls:
-        return None, f"у {spec_id} нет класса задач (тип спеки не распознан) — порядок гейтов спросить не у кого"
+        return None, tr(
+            "core.approve.profile_gates.1",
+            "у {spec_id} нет класса задач (тип спеки не распознан) — порядок гейтов спросить не у кого",
+            spec_id=spec_id,
+        )
     path = sdd.profile_path(cls)
     shown = sdd.rel_to_repo(path)
     text = read(shown) if read else (sdd.read_text(path) if path.exists() else None)
     if not text:
-        return None, f"профиля класса {cls} нет ({shown}) — порядок гейтов спросить не у кого"
+        return None, tr(
+            "core.approve.profile_gates.2",
+            "профиля класса {cls} нет ({shown}) — порядок гейтов спросить не у кого",
+            cls=cls,
+            shown=shown,
+        )
     raw = (sdd.parse_front_matter(text) or {}).get("gates")
     if raw is None:
-        return None, f"{shown}: в профиле нет списка gates — порядок гейтов не задан"
+        return None, tr(
+            "core.approve.profile_gates.3", "{shown}: в профиле нет списка gates — порядок гейтов не задан", shown=shown
+        )
     return [g for g in sdd.list_tokens(raw) if g in ORDERED_GATES], shown
 
 
@@ -127,23 +167,50 @@ def gate_order_problem(spec_id: str, gate: str, gates: list[str], shown: str, pa
     читатель approvals); `plan_status()` — статус `plan.md`, `""` без файла или None, если не прочитан.
     «Не прочитано» — отказ, а не «пройден»."""
     if gate not in gates:
-        return f"{shown}: гейта {gate} нет в списке gates класса ({', '.join(gates) or 'пусто'}) — гейт не ставится"
-    for earlier in gates[:gates.index(gate)]:
+        return tr(
+            "core.approve.gate_order_problem.1",
+            "{shown}: гейта {gate} нет в списке gates класса ({value3}) — гейт не ставится",
+            shown=shown,
+            gate=gate,
+            value3=", ".join(gates) or tr("core.approve.gate_order_problem.empty", "пусто"),
+        )
+    for earlier in gates[: gates.index(gate)]:
         got = passed(earlier)
         if isinstance(got, str):
             return got
         if got is None:
-            return f"у {spec_id} документ гейта {earlier} не прочитан — порядок гейтов не проверен"
+            return tr(
+                "core.approve.gate_order_problem.2",
+                "у {spec_id} документ гейта {earlier} не прочитан — порядок гейтов не проверен",
+                spec_id=spec_id,
+                earlier=earlier,
+            )
         if not got:
-            return (f"у {spec_id} нет записи {earlier} — спека не проходила ревью {earlier}, а {gate} стоит после "
-                    f"него в списке gates класса ({shown})")
+            return tr(
+                "core.approve.gate_order_problem.3",
+                "у {spec_id} нет записи {earlier} — спека не проходила ревью {earlier}, а {gate} стоит после него в "
+                "списке gates класса ({shown})",
+                spec_id=spec_id,
+                earlier=earlier,
+                gate=gate,
+                shown=shown,
+            )
     if gate == "gate4" and "gate3" in gates:
         status = plan_status()
         if status is None:
-            return f"у {spec_id} статус plan.md не прочитан — порядок гейтов не проверен"
+            return tr(
+                "core.approve.gate_order_problem.4",
+                "у {spec_id} статус plan.md не прочитан — порядок гейтов не проверен",
+                spec_id=spec_id,
+            )
         if status not in ("approved", "done"):
-            return (f"у {spec_id} plan.md не утверждён ({status or 'файла нет'}) — gate4 класса с gate3 ставится "
-                    f"только при плане approved/done")
+            return tr(
+                "core.approve.gate_order_problem.5",
+                "у {spec_id} plan.md не утверждён ({value2}) — gate4 класса с gate3 ставится только при плане "
+                "approved/done",
+                spec_id=spec_id,
+                value2=status or tr("core.approve.gate_order_problem.missing", "файла нет"),
+            )
     return None
 
 
@@ -155,7 +222,7 @@ def normalize_person(value: str) -> str:
     if " #" in v:
         v = v.split(" #", 1)[0].strip()
     if "<" in v and v.endswith(">"):
-        v = v[:v.index("<")].strip()
+        v = v[: v.index("<")].strip()
     return v.strip("\"'").strip().lstrip("@").lower()
 
 
@@ -257,22 +324,26 @@ def _acceptance_clash(who: str, spec_dir: Path, src: sdd.DocSource, by: str | No
     `accepted-by` тоже: ответчик один. `gates.same_person` остаётся только для гейт-коммита — он сверяет
     Commit, а не строку."""
     from .gates import same_person
+
     w = normalize_person(who)
     owner = sdd.doc_owner(sdd.main_doc(spec_dir), src) or ""
     if w and owner and normalize_person(owner) == w:
-        return f"владельцем спеки '{owner}'"
+        return tr("core.approve._acceptance_clash.1", "владельцем спеки '{owner}'", owner=owner)
     if w and by and normalize_person(by) == w:
-        return f"тем, кто ставит гейт ('{by}')"
+        return tr("core.approve._acceptance_clash.2", "тем, кто ставит гейт ('{by}')", by=by)
     # `w`, а не `who`: `gates.same_person` нормализует строку своим `normalize_person`, а тот `<email>` не режет —
     # сырое `reviewer <reviewer@test>` против гейт-коммита от `reviewer` дало бы «не тот человек»:
     # same_person(сырое) = False, same_person(каноническое) = True.
     if gater is not None and same_person(w, gater):
-        return f"автором гейт-коммита ({gater.author_name})"
+        return tr(
+            "core.approve._acceptance_clash.3", "автором гейт-коммита ({author_name})", author_name=gater.author_name
+        )
     return None
 
 
-def run_verdict(spec_dir: Path, suite: str, src: sdd.DocSource | None = None, by: str | None = None,
-                gater=None) -> str | None:
+def run_verdict(
+    spec_dir: Path, suite: str, src: sdd.DocSource | None = None, by: str | None = None, gater=None
+) -> str | None:
     """Вердикт по ПОСЛЕДНЕЙ строке `<suite> K/N` — None — претензий нет.
 
     Обобщение правила мутаций на ВСЕ прогоны: без сравнения чисел результат прогона был бы только строкой,
@@ -296,30 +367,82 @@ def run_verdict(spec_dir: Path, suite: str, src: sdd.DocSource | None = None, by
     if killed is None or total is None:
         if not mut:
             return None
-        return (f"{spec_dir.name}: строка mutations без чисел K/N — запишите "
-                f'`sdd task evidence {spec_dir.name} "mutations K/N (…)"`')
+        return tr(
+            "core.approve.run_verdict.1",
+            '{name}: строка mutations без чисел K/N — запишите `sdd task evidence {name_2} "mutations K/N (…)"`',
+            name=spec_dir.name,
+            name_2=spec_dir.name,
+        )
     if total == 0 or killed > total:
-        return (f"{spec_dir.name}: мутации {killed}/{total} — числа не сходятся" if mut else
-                f"{spec_dir.name}: прогон {suite} {killed}/{total} — числа не сходятся")
+        return (
+            tr(
+                "core.approve.run_verdict.2",
+                "{name}: мутации {killed}/{total} — числа не сходятся",
+                name=spec_dir.name,
+                killed=killed,
+                total=total,
+            )
+            if mut
+            else tr(
+                "core.approve.run_verdict.3",
+                "{name}: прогон {suite} {killed}/{total} — числа не сходятся",
+                name=spec_dir.name,
+                suite=suite,
+                killed=killed,
+                total=total,
+            )
+        )
     if killed == total:
         return None
     who, why = _accepted_by(row.get("detail", ""))
     if not who or not why:
-        return (f"{spec_dir.name}: мутаций убито {killed} из {total}; назовите выживших и причину — "
-                f"`accepted-by <кто>: <почему>` в строке evidence, или добейте" if mut else
-                f"{spec_dir.name}: прогон {suite} {killed}/{total} — прошли не все; назовите принятое и "
-                f"причину — `accepted-by <кто>: <почему>` в строке evidence, или добейте")
+        return (
+            tr(
+                "core.approve.run_verdict.4",
+                "{name}: мутаций убито {killed} из {total}; назовите выживших и причину — `accepted-by <кто>: <почему>` "
+                "в строке evidence, или добейте",
+                name=spec_dir.name,
+                killed=killed,
+                total=total,
+            )
+            if mut
+            else tr(
+                "core.approve.run_verdict.5",
+                "{name}: прогон {suite} {killed}/{total} — прошли не все; назовите принятое и причину — "
+                "`accepted-by <кто>: <почему>` в строке evidence, или добейте",
+                name=spec_dir.name,
+                suite=suite,
+                killed=killed,
+                total=total,
+            )
+        )
     clash = _acceptance_clash(who, spec_dir, src, by, gater)
     if clash:
-        return (f"{spec_dir.name}: принять свою выжившую мутацию нельзя — accepted-by '{who}' совпадает с {clash}; "
-                f"принимает выживших третий (не автор и не гейтующий)" if mut else
-                f"{spec_dir.name}: принять свой красный прогон нельзя — accepted-by '{who}' совпадает с {clash}; "
-                f"принимает красный прогон третий (не автор и не гейтующий)")
+        return (
+            tr(
+                "core.approve.run_verdict.6",
+                "{name}: принять свою выжившую мутацию нельзя — accepted-by '{who}' совпадает с {clash}; принимает "
+                "выживших третий (не автор и не гейтующий)",
+                name=spec_dir.name,
+                who=who,
+                clash=clash,
+            )
+            if mut
+            else tr(
+                "core.approve.run_verdict.7",
+                "{name}: принять свой красный прогон нельзя — accepted-by '{who}' совпадает с {clash}; принимает "
+                "красный прогон третий (не автор и не гейтующий)",
+                name=spec_dir.name,
+                who=who,
+                clash=clash,
+            )
+        )
     return None
 
 
-def mutations_verdict(spec_dir: Path, src: sdd.DocSource | None = None, by: str | None = None,
-                      gater=None) -> str | None:
+def mutations_verdict(
+    spec_dir: Path, src: sdd.DocSource | None = None, by: str | None = None, gater=None
+) -> str | None:
     """Вердикт по ПОСЛЕДНЕЙ строке `mutations K/N`: None — претензий нет.
 
     Тонкий проход к `run_verdict`: правило мутаций ОБЩЕЕ для всех прогонов, и второй копии текста у него
@@ -336,15 +459,18 @@ def mutation_acceptance_note(row: dict | None) -> str:
     if killed is None or total is None or killed >= total:
         return ""
     who, why = _accepted_by(row.get("detail", ""))
-    return f", принято: {who} — {why}" if who and why else ""
+    return (
+        tr("core.approve.mutation_acceptance_note.1", ", принято: {who} — {why}", who=who, why=why)
+        if who and why
+        else ""
+    )
 
 
 REVIEW_SUITE = "review"
 UNKNOWN_REVIEWERS = ("", "unknown", "неизвестно")
 
 
-def review_verdict(spec_dir: Path, src: sdd.DocSource | None = None, by: str | None = None,
-                   gater=None) -> str | None:
+def review_verdict(spec_dir: Path, src: sdd.DocSource | None = None, by: str | None = None, gater=None) -> str | None:
     """Вердикт по ПОСЛЕДНЕЙ строке `review`: None — претензий нет.
 
     В отличие от `mutations_verdict`, правило ждёт пункта DONE `evidence:review` — без него молчит
@@ -360,12 +486,23 @@ def review_verdict(spec_dir: Path, src: sdd.DocSource | None = None, by: str | N
     # по канонической форме, а не по сырой строке: `@unknown` и `unknown <agent@local>` — тот же безымянный
     # ревьюер, и отказ нужен на любую из форм
     if normalize_person(who).lower() in UNKNOWN_REVIEWERS:
-        return (f"{spec_dir.name}: ревью без автора — неизвестный ревьюер независимым не считается; "
-                f'`sdd task evidence {spec_dir.name} "review ok (<чек-лист>, отчёт <путь>)" --who <ревьюер>`')
+        return tr(
+            "core.approve.review_verdict.1",
+            "{name}: ревью без автора — неизвестный ревьюер независимым не считается; `sdd task evidence {name_2} "
+            '"review ok (<чек-лист>, отчёт <путь>)" --who <ревьюер>`',
+            name=spec_dir.name,
+            name_2=spec_dir.name,
+        )
     clash = _acceptance_clash(who, spec_dir, src, by, gater)
     if clash:
-        return (f"{spec_dir.name}: ревью не независимо — '{who}' совпадает с {clash}; "
-                f"чек-лист SDD/skills/independent-review.md проходит третий (не автор и не гейтующий)")
+        return tr(
+            "core.approve.review_verdict.2",
+            "{name}: ревью не независимо — '{who}' совпадает с {clash}; чек-лист SDD/skills/independent-review.md "
+            "проходит третий (не автор и не гейтующий)",
+            name=spec_dir.name,
+            who=who,
+            clash=clash,
+        )
     return None
 
 
@@ -377,12 +514,11 @@ def bypass_advice(kind: str) -> str:
     Совет чужого режима отправил бы человека туда, где обход не читается. Текст режима approvals не
     меняют вместе с режимом mr: его видят проекты, которые гейтов через MR не ведут."""
     if sdd.gates_mode() == "mr":
-        return f"трейлер `Gate-Bypass: {kind}` в гейт-коммите"
-    return f"--{kind} с пометкой в approvals"
+        return tr("core.approve.bypass_advice.1", "трейлер `Gate-Bypass: {kind}` в гейт-коммите", kind=kind)
+    return tr("core.approve.bypass_advice.2", "--{kind} с пометкой в approvals", kind=kind)
 
 
-def evidence_problem(spec_id: str, src: sdd.DocSource | None = None, by: str | None = None,
-                     gater=None) -> str | None:
+def evidence_problem(spec_id: str, src: sdd.DocSource | None = None, by: str | None = None, gater=None) -> str | None:
     """None — gate4 можно ставить; иначе причина отказа.
     Спрашивает единственного ответчика `validate.evidence_freshness_problem` по suites из условий DONE: у приёмки
     проблема — любой вид, кроме `ok` (нет строки, строка без @sha, коммит не в истории ревизии, кодового коммита нет,
@@ -397,33 +533,60 @@ def evidence_problem(spec_id: str, src: sdd.DocSource | None = None, by: str | N
         return None
     mut = mutations_verdict(spec_dir, src, by, gater)
     if mut:
-        return f"{mut} — GATE 4 (обход: {bypass_advice('no-evidence')})"
+        return tr(
+            "core.approve.evidence_problem.1",
+            "{mut} — GATE 4 (обход: {bypass_advice})",
+            mut=mut,
+            bypass_advice=bypass_advice("no-evidence"),
+        )
     suites = evidence_required(spec_id, src)
     # Независимость ревью — только если спека сама назвала пункт `evidence:review` (без него правило молчит),
     # и до свежести: «ревью сделал автор» — отказ по существу, а не «прогон старше кода».
     if REVIEW_SUITE in suites:
         rev = review_verdict(spec_dir, src, by, gater)
         if rev:
-            return f"{rev} — GATE 4 (обход: {bypass_advice('no-evidence')})"
+            return tr(
+                "core.approve.evidence_problem.2",
+                "{rev} — GATE 4 (обход: {bypass_advice})",
+                rev=rev,
+                bypass_advice=bypass_advice("no-evidence"),
+            )
     # Вердикт по ЧИСЛАМ — у всех прогонов, не только у мутаций.
     # Список suites — общий с разбором (`sdd.RUN_SUITES`), иначе новый suite читался бы и не судился.
     # Порядок детерминирован списком, а не словарём: отказ должен быть один и тот же на двух прогонах.
     for suite in sdd.RUN_SUITES:
         if suite == MUTATIONS_SUITE:
-            continue          # спрошен выше: у него своя фраза
+            continue  # спрошен выше: у него своя фраза
         bad = run_verdict(spec_dir, suite, src, by, gater)
         if bad:
-            return f"{bad} — GATE 4 (обход: {bypass_advice('no-evidence')})"
+            return tr(
+                "core.approve.evidence_problem.3",
+                "{bad} — GATE 4 (обход: {bypass_advice})",
+                bad=bad,
+                bypass_advice=bypass_advice("no-evidence"),
+            )
     if not suites:
         return None
     from .validate import evidence_freshness_problem
+
     msg = evidence_freshness_problem(spec_dir, suites, src)
-    return f"{msg} — GATE 4 требует свежий прогон (или {bypass_advice('no-evidence')})" if msg else None
+    return (
+        tr(
+            "core.approve.evidence_problem.4",
+            "{msg} — GATE 4 требует свежий прогон (или {bypass_advice})",
+            msg=msg,
+            bypass_advice=bypass_advice("no-evidence"),
+        )
+        if msg
+        else None
+    )
 
 
 def _shown(items: list[str], limit: int = 3) -> str:
     """Первые `limit` пунктов и счётчик остатка: отказ должен называть сами пункты, а не только их число."""
-    return "; ".join(items[:limit]) + (f" и ещё {len(items) - limit}" if len(items) > limit else "")
+    return "; ".join(items[:limit]) + (
+        tr("core.approve._shown.1", " и ещё {value1}", value1=len(items) - limit) if len(items) > limit else ""
+    )
 
 
 def dod_problem(spec_id: str, src: sdd.DocSource | None = None, memo: dict | None = None) -> str | None:
@@ -440,6 +603,7 @@ def dod_problem(spec_id: str, src: sdd.DocSource | None = None, memo: dict | Non
     «секция есть, а пункты не разобраны» различаются (`empty_section`):
     второе — отказ, потому что чем хуже разобран документ, тем спокойнее был бы ответ."""
     from . import validate
+
     spec_dir = sdd.SPECS_DIR / spec_id
     src = src or sdd.WORKTREE
     if not src.exists(sdd.rel_to_repo(sdd.main_doc(spec_dir))):
@@ -450,18 +614,45 @@ def dod_problem(spec_id: str, src: sdd.DocSource | None = None, memo: dict | Non
     problems = validate.dod_problems(spec_dir, src, memo)
     parts = []
     if problems["unchecked"]:
-        parts.append(f"не отмечено — {len(problems['unchecked'])} ({_shown(problems['unchecked'])})")
-    if problems["failed"]:      # отмеченный пункт с невыполненным условием: галочка не заменяет проверку
-        parts.append(f"условие не выполнено — {len(problems['failed'])} ({_shown(problems['failed'])})")
-    if problems["unknown"]:     # опечатка в `<!-- check: … -->` не должна выглядеть выполненным требованием
-        parts.append(f"неизвестный тип условия — {len(problems['unknown'])} ({_shown(problems['unknown'])})")
-    if problems["empty_section"]:   # заголовок есть, пунктов ноль: «правило есть, и я его не прочитал»
+        parts.append(
+            tr(
+                "core.approve.dod_problem.1",
+                "не отмечено — {len} ({value2})",
+                len=len(problems["unchecked"]),
+                value2=_shown(problems["unchecked"]),
+            )
+        )
+    if problems["failed"]:  # отмеченный пункт с невыполненным условием: галочка не заменяет проверку
+        parts.append(
+            tr(
+                "core.approve.dod_problem.2",
+                "условие не выполнено — {len} ({value2})",
+                len=len(problems["failed"]),
+                value2=_shown(problems["failed"]),
+            )
+        )
+    if problems["unknown"]:  # опечатка в `<!-- check: … -->` не должна выглядеть выполненным требованием
+        parts.append(
+            tr(
+                "core.approve.dod_problem.3",
+                "неизвестный тип условия — {len} ({value2})",
+                len=len(problems["unknown"]),
+                value2=_shown(problems["unknown"]),
+            )
+        )
+    if problems["empty_section"]:  # заголовок есть, пунктов ноль: «правило есть, и я его не прочитал»
         parts.append(problems["empty_section"][0])
     if not parts:
         return None
-    return (f"{spec_id}: DoD не пройден — {'; '.join(parts)}. GATE 4 принимает спеку по её собственным "
-            f"критериям: отметьте выполненные пункты в главном документе и добейтесь выполнения условий "
-            f"(`sdd dod {spec_id}`) — или {bypass_advice('no-dod')}")
+    return tr(
+        "core.approve.dod_problem.4",
+        "{spec_id}: DoD не пройден — {value2}. GATE 4 принимает спеку по её собственным критериям: отметьте "
+        "выполненные пункты в главном документе и добейтесь выполнения условий (`sdd dod {spec_id}`) — или "
+        "{bypass_advice}",
+        spec_id=spec_id,
+        value2="; ".join(parts),
+        bypass_advice=bypass_advice("no-dod"),
+    )
 
 
 def index_dod_problem(spec_id: str) -> str | None:
@@ -474,16 +665,24 @@ def index_dod_problem(spec_id: str) -> str | None:
         return None
 
     def failure(reason: str) -> str:
-        return (f"{spec_id}: DoD не пройден в индексе Git ({_shown(sorted(paths))}) — {reason}. "
-                f"Проверьте индекс проекта и добавьте нужные изменения через git add "
-                f"или {bypass_advice('no-dod')}")
+        return tr(
+            "core.approve.failure.1",
+            "{spec_id}: DoD не пройден в индексе Git ({value2}) — {reason}. Проверьте индекс проекта и добавьте "
+            "нужные изменения через git add или {bypass_advice}",
+            spec_id=spec_id,
+            value2=_shown(sorted(paths)),
+            reason=reason,
+            bypass_advice=bypass_advice("no-dod"),
+        )
 
     # Список staged отличает пустой файл от git add -N, включая индекс до первого коммита.
     top = hooks.top_answer()
     if isinstance(top, hooks.Refusal):
         return failure(str(top))
     if top != sdd.REPO.resolve():
-        return failure(f"запустите проверку из репозитория {sdd.REPO}")
+        return failure(
+            tr("core.approve.index_dod_problem.1", "запустите проверку из репозитория {REPO}", REPO=sdd.REPO)
+        )
     staged = hooks.staged_answer()
     if isinstance(staged, hooks.Refusal):
         return failure(str(staged))
@@ -492,7 +691,7 @@ def index_dod_problem(spec_id: str) -> str | None:
         with sdd.judging(sdd.load_index_tree(top, staged)) as tree:
             for path in paths:
                 if tree.key(top / path) is None:
-                    return failure(f"путь вне дерева коммита: {path}")
+                    return failure(tr("core.approve.index_dod_problem.2", "путь вне дерева коммита: {path}", path=path))
             for item in items:
                 cond = item["condition"]
                 if cond and cond["type"] in ("file", "grep", "absent"):
@@ -515,20 +714,48 @@ def open_remarks_note(spec_id: str) -> tuple[str, str] | None:
     вычищена `gc --days`."""
     try:
         from ..coord.service import CoordService
+
         state = CoordService.from_env().remarks(spec=spec_id)
     except Exception as exc:
-        return ("warn", f"замечания по спеке не проверены: координация недоступна ({sdd.redact_dsn(exc)})")
+        return (
+            "warn",
+            tr(
+                "core.approve.open_remarks_note.1",
+                "замечания по спеке не проверены: координация недоступна ({value1})",
+                value1=sdd.redact_dsn(exc),
+            ),
+        )
     rows = [r for r in state.get("remarks", []) if r.get("state") == "open"]
     lost = state.get("orphan_resolves") or []
-    horizon = (f"; часть событий вычищена gc — решения без текста: {', '.join(lost[:3])}" if lost else "")
+    horizon = (
+        tr(
+            "core.approve.open_remarks_note.2",
+            "; часть событий вычищена gc — решения без текста: {value1}",
+            value1=", ".join(lost[:3]),
+        )
+        if lost
+        else ""
+    )
     if not rows:
-        return ("warn", f"открытых замечаний нет{horizon}") if lost else None
-    listed = ", ".join(f"{r['id']} ({r['doc']}{' ' + r['req'] if r.get('req') else ''} → {r['to']})"
-                       for r in rows[:5])
-    more = f" и ещё {len(rows) - 5}" if len(rows) > 5 else ""
-    return ("warn", f"открытых замечаний: {len(rows)} — {listed}{more}{horizon}. "
-                    f"Приёмка не блокируется, но их судьба должна быть решена: "
-                    f"sdd remark resolve <id> --accepted|--rejected --why '…'")
+        return (
+            ("warn", tr("core.approve.open_remarks_note.3", "открытых замечаний нет{horizon}", horizon=horizon))
+            if lost
+            else None
+        )
+    listed = ", ".join(f"{r['id']} ({r['doc']}{' ' + r['req'] if r.get('req') else ''} → {r['to']})" for r in rows[:5])
+    more = tr("core.approve.open_remarks_note.4", " и ещё {value1}", value1=len(rows) - 5) if len(rows) > 5 else ""
+    return (
+        "warn",
+        tr(
+            "core.approve.open_remarks_note.5",
+            "открытых замечаний: {len} — {listed}{more}{horizon}. Приёмка не блокируется, но их судьба должна быть "
+            "решена: sdd remark resolve <id> --accepted|--rejected --why '…'",
+            len=len(rows),
+            listed=listed,
+            more=more,
+            horizon=horizon,
+        ),
+    )
 
 
 def line_problem(value: str | None, flag: str, limit: int, bar: bool = False) -> str | None:
@@ -539,35 +766,51 @@ def line_problem(value: str | None, flag: str, limit: int, bar: bool = False) ->
     суффикс заголовка (` | self-approved`, ` | no-evidence`): `GATE_HEADER_RE` читает by как `[^|]+?`."""
     text = value.strip() if isinstance(value, str) else ""
     control = any(ord(ch) < 32 or ord(ch) == 127 for ch in (value if isinstance(value, str) else ""))
-    try:                                          # одиночный суррогат (\ud800) не кодируется в utf-8: без этой
-        text.encode("utf-8")                      # проверки статус уже переписан, а запись падает на f.write и
-    except UnicodeEncodeError:                    # в approvals остаётся пустой файл
+    try:  # одиночный суррогат (\ud800) не кодируется в utf-8: без этой
+        text.encode("utf-8")  # проверки статус уже переписан, а запись падает на f.write и
+    except UnicodeEncodeError:  # в approvals остаётся пустой файл
         control = True
     if text and len(text) <= limit and not control and not (bar and "|" in text):
         return None
-    return f"--{flag}: одна строка до {limit} символов без управляющих символов" + (" и «|»" if bar else "")
+    return tr(
+        "core.approve.line_problem.1",
+        "--{flag}: одна строка до {limit} символов без управляющих символов",
+        flag=flag,
+        limit=limit,
+    ) + (
+        tr(
+            "core.approve.line_problem.2",
+            " и «|»",
+        )
+        if bar
+        else ""
+    )
 
 
 def run(args) -> int:
     sdd.setup_stdout()
     if sdd.gates_mode() == "mr":
-        print("[ERROR] sdd.toml [gates].mode = mr: гейт — смерженный MR с аппрувом CODEOWNERS; "
-              "статус approved/done ставит ревьюер в MR, записи approvals/ не ведутся. "
-              "Для локальных записей переключите mode = approvals.")
+        print(
+            tr(
+                "core.approve.run.1",
+                "[ERROR] sdd.toml [gates].mode = mr: гейт — смерженный MR с аппрувом CODEOWNERS; статус approved/done "
+                "ставит ревьюер в MR, записи approvals/ не ведутся. Для локальных записей переключите mode = approvals.",
+            )
+        )
         return 1
     # проверка значений — до любой записи: статус документа, journal.md, approvals/, индексы и событие не трогаются,
     # если значение не годится в строку записи
     note_text = getattr(args, "note", None)
-    note_text = note_text if isinstance(note_text, str) else None   # флага нет (или вызов не из argparse) — нет и записи
+    note_text = note_text if isinstance(note_text, str) else None  # флага нет (или вызов не из argparse) — нет и записи
     for value, flag, limit, bar in ((args.by, "by", 100, True), (note_text, "note", 300, False)):
         if value is None or not isinstance(value, str):
-            continue                                 # --by argparse требует всегда; не строка — проверять нечего
+            continue  # --by argparse требует всегда; не строка — проверять нечего
         problem = line_problem(value, flag, limit, bar)
         if problem:
             print(f"[ERROR] {problem}")
             return 1
-    if isinstance(args.by, str):                  # в заголовок, строку обхода journal и сверку самоодобрения идёт
-        args.by = args.by.strip()                 # очищенное значение — « bob» и «bob» это один человек
+    if isinstance(args.by, str):  # в заголовок, строку обхода journal и сверку самоодобрения идёт
+        args.by = args.by.strip()  # очищенное значение — « bob» и «bob» это один человек
     args.note = note_text.strip() if note_text else None
     resolved = resolve_targets(args.target, args.gate)
     if isinstance(resolved, dict):
@@ -576,52 +819,103 @@ def run(args) -> int:
     targets, approval_file, gate = resolved
     owner = owner_for(args.target, gate)
     if is_self_approval(args.by, owner) and not args.self:
-        print(f"[ERROR] самоодобрение: --by '{args.by}' совпадает с owner '{owner}' документа. Гейт ставит другой человек/агент; "
-              f"соло-режим — явный флаг --self (запись помечается self-approved и не считается независимым ревью)")
+        print(
+            tr(
+                "core.approve.run.2",
+                "[ERROR] самоодобрение: --by '{by}' совпадает с owner '{owner}' документа. Гейт ставит другой "
+                "человек/агент; соло-режим — явный флаг --self (запись помечается self-approved и не считается "
+                "независимым ревью)",
+                by=args.by,
+                owner=owner,
+            )
+        )
         return 1
     following = followers_of(gate, targets)
     for t in targets + following:
         if not t.exists():
-            print(f"[ERROR] {rel(t)} не существует")
+            print(tr("core.approve.run.3", "[ERROR] {rel} не существует", rel=rel(t)))
             return 1
         from . import validate
+
         text = sdd.read_text(t)
         if t in targets and sdd.front_matter_lines(text) is None:
-            print(f"[ERROR] {rel(t)}: для записи status требуется закрытый блок front matter (---)")
+            print(
+                tr(
+                    "core.approve.run.4",
+                    "[ERROR] {rel}: для записи status требуется закрытый блок front matter (---)",
+                    rel=rel(t),
+                )
+            )
             return 1
         ph = validate.unfilled_findings(text)
         ph += [s for s in sdd.slot_findings(t) if s not in ph]
         if ph:
-            why = (f" — статус {t.name} следует за {targets[0].name}, и {gate} сделал бы его approved с ними; "
-                   f"заполните {t.name} до {gate}") if t in following else ""
-            print(f"[ERROR] {rel(t)}: незаполненные плейсхолдеры: {', '.join(sorted(set(ph))[:5])}{why}")
+            why = (
+                (
+                    tr(
+                        "core.approve.run.5",
+                        " — статус {name} следует за {name_2}, и {gate} сделал бы его approved с ними; заполните {name_2_2} "
+                        "до {gate}",
+                        name=t.name,
+                        name_2=targets[0].name,
+                        gate=gate,
+                        name_2_2=t.name,
+                    )
+                )
+                if t in following
+                else ""
+            )
+            print(
+                tr(
+                    "core.approve.run.6",
+                    "[ERROR] {rel}: незаполненные плейсхолдеры: {value2}{why}",
+                    rel=rel(t),
+                    value2=", ".join(sorted(set(ph))[:5]),
+                    why=why,
+                )
+            )
             return 1
     dod = problem = None
-    if gate == "gate4":   # evidence как данные: прогон должен быть записан и не старше последней правки кода
-        problem = evidence_problem(args.target, by=args.by)   # приёмщик выжившей мутации — не тот, кто ставит гейт: здесь это --by
+    if gate == "gate4":  # evidence как данные: прогон должен быть записан и не старше последней правки кода
+        # Причина обхода попадёт в журнал. При отказе текст нужен только участнику.
+        current = languages()
+        project = Languages(current.project, current.project)
+        with using(project if args.no_evidence else current):
+            problem = evidence_problem(
+                args.target, by=args.by
+            )  # приёмщик выжившей мутации — не тот, кто ставит гейт: здесь это --by
         if problem and not args.no_evidence:
             print(f"[ERROR] {problem}")
             return 1
-        dod = dod_problem(args.target) or index_dod_problem(args.target)
+        with using(project if args.no_dod else current):
+            dod = dod_problem(args.target) or index_dod_problem(args.target)
         if dod and not args.no_dod:
             print(f"[ERROR] {dod}")
             return 1
-    if gate == "gate4":   # замечания ревьюера: приёмка их не блокирует, но и не делает вид, что их нет
+    if gate == "gate4":  # замечания ревьюера: приёмка их не блокирует, но и не делает вид, что их нет
         remarks = open_remarks_note(args.target)
         if remarks:
             print(f"[{remarks[0]}] {args.target}: {remarks[1]}")
-    if gate == "gate4":   # journal.md — производные данные: хвост коммитов спеки дописывается до фиксации гейта
+    if gate == "gate4":  # journal.md — производные данные: хвост коммитов спеки дописывается до фиксации гейта
         try:
             from .taskcmd import journal_sync
+
             js = journal_sync(args.target)
             if js.get("added"):
                 print(f"journal: {js['file']} += {js['added']}")
         except Exception as exc:
-            print(f"[warn] journal не синхронизирован ({exc}) — sdd task journal {args.target}")
+            print(
+                tr(
+                    "core.approve.run.7",
+                    "[warn] journal не синхронизирован ({exc}) — sdd task journal {target}",
+                    exc=exc,
+                    target=args.target,
+                )
+            )
     new_status = "done" if gate == "gate4" else "approved"
     for t in targets:
         if not sdd.set_front_matter_status(t, new_status):
-            print(f"[ERROR] не удалось обновить status в {rel(t)}")
+            print(tr("core.approve.run.8", "[ERROR] не удалось обновить status в {rel}", rel=rel(t)))
             return 1
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     # Обход evidence клеймится по ФАКТУ проблемы — буквально как `dod_bypass` строкой ниже. Предикат
@@ -633,33 +927,55 @@ def run(args) -> int:
     # обход DoD клеймится по ФАКТУ проблемы, а не по наличию флага: `--no-dod` при полностью отмеченном
     # DoD ничего не обходит и следа не оставляет — то же правило, что у обхода evidence
     dod_bypass = bool(gate == "gate4" and args.no_dod and dod)
-    header = (f"## {gate} | {stamp} | {args.by}" + (" | self-approved" if args.self else "")
-              + (" | no-evidence" if bypass else "") + (" | no-dod" if dod_bypass else ""))
+    header = (
+        f"## {gate} | {stamp} | {args.by}"
+        + (" | self-approved" if args.self else "")
+        + (" | no-evidence" if bypass else "")
+        + (" | no-dod" if dod_bypass else "")
+    )
     for flag, reason in ((bypass, f"gate4 --no-evidence: {problem}"), (dod_bypass, f"gate4 --no-dod: {dod}")):
-        if not flag:   # обход виден и в approvals, и в журнале спеки
+        if not flag:  # обход виден и в approvals, и в журнале спеки
             continue
         try:
             from .taskcmd import journal_append
+
             # Голова — одним сборщиком: `--by` с трубой не сдвинет поля в «| evidence |»
             journal_append(args.target, sdd.journal_record(args.by, "process", reason, stamp=stamp))
         except Exception as exc:
-            print(f"[warn] строка об обходе не записана в journal ({exc})")
-    note_line = [f"note: {args.note}"] if getattr(args, "note", None) else []   # под заголовком: ключ события — по
+            print(tr("core.approve.run.9", "[warn] строка об обходе не записана в journal ({exc})", exc=exc))
+    note_line = [f"note: {args.note}"] if getattr(args, "note", None) else []  # под заголовком: ключ события — по
     # Перенесённый штамп прогона виден в записи gate4: откуда и куда он переехал и что сказала сверка кода на штампе
     # (`taskcmd.evidence_transfers`). Разбор записей лишние строки пропускает — читатели approvals не меняются.
     moved: list[str] = []
     if gate == "gate4":
         from .taskcmd import evidence_transfers, transfer_line
-        moved = [f"transfer: {transfer_line(t)}" for t in evidence_transfers(args.target)]
-        for line in moved:
-            print(f"[info] {line.removeprefix('transfer: ')}")
-    record = ([header] + note_line + moved                                                # заголовку
-              + [f"sha256 {sdd.sha256_of(t)}  {rel(t)}" for t in targets] + [""])
+
+        transfers = evidence_transfers(args.target)
+        with using(project):
+            moved = [f"transfer: {transfer_line(t)}" for t in transfers]
+        for transfer in transfers:
+            print(f"[info] {transfer_line(transfer)}")
+    record = (
+        [header]
+        + note_line
+        + moved  # заголовку
+        + [f"sha256 {sdd.sha256_of(t)}  {rel(t)}" for t in targets]
+        + [""]
+    )
     sdd.APPROVALS_DIR.mkdir(exist_ok=True)
     with approval_file.open("a", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(record) + "\n")
     sdd.write_indexes()
-    print(f"OK. {gate} зафиксирован ({args.by}{', self-approved' if args.self else ''}, {stamp}):")
+    print(
+        tr(
+            "core.approve.run.10",
+            "OK. {gate} зафиксирован ({by}{value3}, {stamp}):",
+            gate=gate,
+            by=args.by,
+            value3=", self-approved" if args.self else "",
+            stamp=stamp,
+        )
+    )
     if getattr(args, "note", None):
         print(f"note: {args.note}")
     for t in targets:
@@ -679,26 +995,53 @@ def resync_graph() -> None:
         if kind == "метка":
             # Копия без включённой записи — штатное состояние: одна строка, без [warn] и без stderr. Строку выбирает
             # ВИД причины, а не её текст.
-            print(f"граф не пересобран: {reason}")
+            print(tr("core.approve.resync_graph.3", "граф не пересобран: {reason}", reason=reason))
             return
         # «не настроен» — не «недоступна»: причина своя
-        print(f"[warn] авто-ingest пропущен: граф не настроен ({reason}) — {sdd.GRAPH_HINT}")
+        print(
+            tr(
+                "core.approve.resync_graph.4",
+                "[warn] авто-ingest пропущен: граф не настроен ({reason}) — {value2}",
+                reason=reason,
+                value2=sdd.graph_hint(),
+            )
+        )
         return
     try:
         from ..graph.ingest import ingest
+
         rc = ingest(dry_run=False, quiet=True)
         if rc == 0:
-            print(f"Граф знаний '{sdd.project_name()}' пересобран ({contour[0]}:{contour[1]}).")
+            print(
+                tr(
+                    "core.approve.resync_graph.5",
+                    "Граф знаний '{value1}' пересобран ({value2}:{value3}).",
+                    value1=sdd.project_name(),
+                    value2=contour[0],
+                    value3=contour[1],
+                )
+            )
         else:
             # Причину знает `ingest` и печатает её строкой ВЫШЕ; здесь известен только `rc`, поэтому
             # причину НЕ называем: отказ достижим из нескольких мест `ingest` — нет корня SDD, HEAD не на
             # default-ветке, не задано имя проекта, — и не все они про FalkorDB. Совет `sdd graph ingest`
             # без `--graph` был бы ПЕТЛЁЙ: та же точка входа даёт тот же отказ.
-            print(f"[warn] авто-ingest не удался (код {rc}); причина названа строкой выше. Общий граф "
-                  f"пересобирается только с default-ветки — повторите с неё, либо соберите свой: "
-                  f"sdd graph ingest --graph <имя>")
+            print(
+                tr(
+                    "core.approve.resync_graph.6",
+                    "[warn] авто-ingest не удался (код {rc}); причина названа строкой выше. Общий граф пересобирается "
+                    "только с default-ветки — повторите с неё, либо соберите свой: sdd graph ingest --graph <имя>",
+                    rc=rc,
+                )
+            )
     except Exception as exc:
-        print(f"[warn] авто-ingest не удался ({sdd.redact_dsn(exc)}) — пересоберите: sdd graph ingest")
+        print(
+            tr(
+                "core.approve.resync_graph.7",
+                "[warn] авто-ingest не удался ({value1}) — пересоберите: sdd graph ingest",
+                value1=sdd.redact_dsn(exc),
+            )
+        )
 
 
 def status_idempotency_key(spec_id: str, header: str) -> str:
@@ -706,6 +1049,7 @@ def status_idempotency_key(spec_id: str, header: str) -> str:
     sha256 ПОЛНОЙ строки заголовка записи, как она записана (`## <gate> | <at> | <by>` плюс суффиксы
     ` | self-approved` / ` | no-evidence` / ` | no-dod`, если есть): у одной записи один ключ."""
     import hashlib
+
     return f"spec_status:{hashlib.sha256(header.encode('utf-8')).hexdigest()[:12]}:{spec_id}"
 
 
@@ -713,29 +1057,71 @@ def emit_status(spec_id: str, status: str, by: str, header: str | None = None) -
     # Нужна: без координации событие `spec_status` гейта не публикуется, а возврат здесь молчаливый.
     if not sdd.coord_dsn(warn=True):
         return
-    sdd.announce_contour("событие spec_status", stream=sys.stdout)   # видно, КУДА ушла запись гейта
+    sdd.announce_contour(
+        tr("core.approve.emit_status.1", "событие spec_status"), stream=sys.stdout
+    )  # видно, КУДА ушла запись гейта
     try:
         from ..coord.service import CoordService
+
         key = status_idempotency_key(spec_id, header) if header else None
-        out = CoordService.from_env(holder=f"human/{by}").emit("spec_status", f"spec:{spec_id}",
-                                                                {"status": status, "by": by, "source": "human"},
-                                                                idempotency_key=key)
+        out = CoordService.from_env(holder=f"human/{by}").emit(
+            "spec_status", f"spec:{spec_id}", {"status": status, "by": by, "source": "human"}, idempotency_key=key
+        )
         if isinstance(out, dict) and out.get("completed_cleared") is not None:
-            print(f"completed spec:{spec_id}: {'снята' if out['completed_cleared'] else 'не снята'}")
+            print(
+                tr(
+                    "core.approve.emit_status.2",
+                    "completed spec:{spec_id}: {value2}",
+                    spec_id=spec_id,
+                    value2=tr("core.approve.emit_status.cleared", "снята")
+                    if out["completed_cleared"]
+                    else tr("core.approve.emit_status.kept", "не снята"),
+                )
+            )
     except Exception as exc:
-        print(f"[warn] событие spec_status не опубликовано ({sdd.redact_dsn(exc)})")
+        print(
+            tr(
+                "core.approve.emit_status.3",
+                "[warn] событие spec_status не опубликовано ({value1})",
+                value1=sdd.redact_dsn(exc),
+            )
+        )
 
 
 def register(sub) -> None:
-    p = sub.add_parser("approve", help="зафиксировать гейт (запускает человек)")
+    p = sub.add_parser("approve", help=tr("core.approve.register.1", "зафиксировать гейт (запускает человек)"))
     p.add_argument("target", help="prd | gate1 | registry | <spec-id>")
-    p.add_argument("gate", nargs="?", help="gate2 | gate3 | gate4 (для спеки)")
-    p.add_argument("--by", required=True, help="кто одобряет; не owner документа (иначе --self)")
-    p.add_argument("--self", action="store_true", help="соло-режим: явное самоодобрение, помечается в approvals")
-    p.add_argument("--note", help="откуда пришло одобрение — строка note: <текст> под заголовком записи "
-                                  "(одна строка до 300 символов; текст с дефисов в начале — через --note=--- …)")
-    p.add_argument("--no-evidence", action="store_true",
-                   help="gate4 без записи о прогоне: помечается no-evidence в approvals и строкой в journal.md")
-    p.add_argument("--no-dod", action="store_true",
-                   help="gate4 с неотмеченными пунктами DONE: помечается no-dod в approvals и строкой в journal.md")
+    p.add_argument("gate", nargs="?", help=tr("core.approve.register.2", "gate2 | gate3 | gate4 (для спеки)"))
+    p.add_argument(
+        "--by", required=True, help=tr("core.approve.register.3", "кто одобряет; не owner документа (иначе --self)")
+    )
+    p.add_argument(
+        "--self",
+        action="store_true",
+        help=tr("core.approve.register.4", "соло-режим: явное самоодобрение, помечается в approvals"),
+    )
+    p.add_argument(
+        "--note",
+        help=tr(
+            "core.approve.register.5",
+            "откуда пришло одобрение — строка note: <текст> под заголовком записи (одна строка до 300 символов; текст с "
+            "дефисов в начале — через --note=--- …)",
+        ),
+    )
+    p.add_argument(
+        "--no-evidence",
+        action="store_true",
+        help=tr(
+            "core.approve.register.6",
+            "gate4 без записи о прогоне: помечается no-evidence в approvals и строкой в journal.md",
+        ),
+    )
+    p.add_argument(
+        "--no-dod",
+        action="store_true",
+        help=tr(
+            "core.approve.register.7",
+            "gate4 с неотмеченными пунктами DONE: помечается no-dod в approvals и строкой в journal.md",
+        ),
+    )
     p.set_defaults(func=run)

@@ -1,0 +1,132 @@
+# SDD Control Plane — GitLab CI, including self-managed installations.
+# Override variables at group or project level in Settings → CI/CD → Variables.
+#   PYTHON_IMAGE / POSTGRES_IMAGE select image mirrors for runners without Internet access.
+#   PIP_INDEX_URL / PIP_TRUSTED_HOST configure the internal Python package index.
+#   SDD_INSTALL specifies how to install the CLI. By default it installs from the repository with pinned dependencies.
+#     Projects created by sdd init --no-vendor have no pyproject.toml. The default installation
+#     reports why it cannot continue. There is no package on PyPI, and sdd.toml contains
+#     a revision but no platform URL for a pip install git+<URL>@<rev> command.
+#     Set SDD_INSTALL for your own installation in Settings → CI/CD → Variables.
+#     The installation command also prints these instructions when it fails.
+# In mr mode ([gates] mode = "mr" in sdd.toml), merging an MR records a gate. The sdd-gates job checks
+# that a reviewer other than the author sets approved/done in a separate commit without agent trailers.
+# Code owner approval requires Premium/Ultimate. On Free, sdd-gates is the only server-side check for this rule.
+# Add build/test stages for your product alongside sdd validate.
+
+# The optional include uses rules: exists for extra jobs.
+# An unconditional include of a missing file would make the configuration invalid.
+# If that file is absent, GitLab runs the jobs defined below.
+include:
+  - local: ci/contour.yml
+    rules:
+      - exists: [ci/contour.yml]
+
+variables:
+  PYTHON_IMAGE: "python:3.12-slim"
+  POSTGRES_IMAGE: "postgres:18-alpine"
+  SDD_INSTALL: 'if [ -f pyproject.toml ]; then pip install -q --constraint constraints.txt ".[all]"; else if [ -r ./githooks/language.sh ] && . ./githooks/language.sh && sdd_english; then echo "SDD_INSTALL: no pyproject.toml and no package on PyPI. Set the SDD_INSTALL project variable (Settings → CI/CD → Variables)." >&2; else echo "SDD_INSTALL: ставить нечем — в проекте нет pyproject.toml, а пакета на PyPI нет; задайте SDD_INSTALL переменной проекта (Settings → CI/CD → Variables)" >&2; fi; exit 2; fi'
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+
+default:
+  image: $PYTHON_IMAGE
+  cache:
+    key: pip
+    paths: [.pip-cache]
+  before_script:
+    - eval "$SDD_INSTALL"
+
+# Jobs that need Git and its history. The python:*-slim image omits Git.
+.with-git:
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - command -v git >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null)
+    # Set hooksPath in CI as in any other clone. If unset, sdd validate fails and prints this command.
+    # Commits made by CI run the same hooks, including validation.
+    - git config core.hooksPath githooks
+    - eval "$SDD_INSTALL"
+
+stages:
+  - validate
+  - conformance
+  - e2e
+  - graph
+
+# Check placeholders, IDs, resources against the registry, tasks, ADR links, indexes and approvals in approvals mode.
+# Git is required for the ADR immutability check in a clone with .git.
+# With CI set, validate fails the job if Git is missing. Locally it issues a warning.
+sdd-validate:
+  extends: .with-git
+  stage: validate
+  script:
+    - sdd validate
+    - sdd graph ingest --dry-run   # Parse files and check links without a database.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# Run unittest on tests/unit without services. Gate tests require Git. Skip projects without tests/unit.
+sdd-unit:
+  extends: .with-git
+  stage: validate
+  script:
+    # Only sdd-gates needs the project variable SDD_GATES_MODE=mr, but GitLab passes it to all jobs.
+    # The environment takes precedence over sdd.toml, even in a test project that selects approvals.
+    # A job variable cannot override the higher-priority project variable.
+    # Unset it directly in the script.
+    - unset SDD_GATES_MODE
+    - sdd test unit
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      exists: ["tests/unit/*.py"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["tests/unit/*.py"]
+
+# Lint the CLI using the [tool.ruff] rules in pyproject.toml.
+sdd-lint:
+  stage: validate
+  script:
+    - pip install -q ruff
+    - ruff check sddcp
+  # Keep exists on every rule, as in sdd-unit and sdd-template. Running ruff check sddcp on
+  # a project created with sdd init --no-vendor would yield E902 because sddcp/ is absent.
+  # The default branch also needs the guard on its first pipeline.
+  # The changes condition only inspects the diff.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: ["sddcp/**/*", "pyproject.toml"]
+      exists: ["sddcp/**/*"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["sddcp/**/*"]
+
+# Check that each code commit in an MR references an existing spec (spec: <type>-<slug>).
+# This backs up the local commit-msg hook. Use CI_MERGE_REQUEST_DIFF_BASE_SHA as the range base.
+sdd-commits:
+  extends: .with-git
+  stage: validate
+  script:
+    - sdd hook commit-range "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+# In mr mode, approved/done needs a separate reviewer commit without Lease: or Session: trailers.
+sdd-gates:
+  extends: .with-git
+  stage: validate
+  script:
+    # A merged-results pipeline uses a temporary merge commit at HEAD. Check the source branch SHA.
+    - sdd gates check --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --head "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+  rules:
+    # Set SDD_GATES_MODE=mr in Settings → CI/CD → Variables to run this job. In approvals mode it is a no-op.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $SDD_GATES_MODE == "mr"
+
+# Platform repository only. Ensure the project template matches the process files.
+sdd-template:
+  stage: validate
+  script:
+    - sdd template check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      exists: ["SDD/AGENTS.TEMPLATE.md"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["SDD/AGENTS.TEMPLATE.md"]

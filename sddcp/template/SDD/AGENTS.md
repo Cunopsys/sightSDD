@@ -5,7 +5,7 @@ owner: {{OWNER}}
 
 # AGENTS.md — AI Agent Instructions
 
-> Primary instruction set for AI agents. Read this file FIRST.
+> Read first. English / Русский · `../README.md` · [Prompt](PROMPT.md)
 > Gates: `sdd approve` (hash in `approvals/`) or merged MRs (CODEOWNERS); `sdd validate` and the pre-commit hook enforce them.
 
 ## Project Overview

@@ -1,4 +1,11 @@
-# AGENTS.md — точка входа агента
+# AGENTS.md · Agent guide / Инструкции для агента
+
+English / Русский · `README.md` · [Первый запрос / First prompt](SDD/PROMPT.md)
+
+Сначала прочитайте [правила этого проекта](SDD/AGENTS.md). Русское руководство доступно через README.
+В новом проекте используйте его собственный README. В нём описаны первый коммит, выбор имени агента
+и настройка удалённой ветки перед `claim`. Для личного выбора языка сообщений задайте `SDD_LANG=ru`
+или `SDD_LANG=en`.
 
 Read `SDD/AGENTS.md` and follow it — that file is the complete instruction set
 for this repository's Spec-Driven Development process (spec identity, resources,
@@ -63,6 +70,7 @@ holder resolves. The MCP servers resolve their checkout from the directory the c
 so start the client in the worktree you commit in.
 
 First steps of a project created by `sdd init` (first commit, agent name, remote before `claim`) are in its `README.md`.
+Set `SDD_LANG=en` or `SDD_LANG=ru` for personal messages. The project language in `sdd.toml` controls new documents.
 
 Start any session with `graph_status` + `coord_status` + `changes(cursor)`, then
 `ready()`; every task is `claim` → work → `release`. Layer docs: `docs/graph-schema.md`,

@@ -9,6 +9,7 @@
 rc 0 — сделано, rc 1 — отказ. Отказ при недоступной координации — именно отказ, а не «тихо принято»:
 канал без доставки хуже отсутствия канала.
 """
+
 from __future__ import annotations
 
 import datetime
@@ -17,6 +18,7 @@ import json
 import re
 import sys
 
+from ..i18n import doc_text, tr
 from . import common as sdd
 
 
@@ -25,11 +27,12 @@ def _now() -> str:
 
 
 DOC_FILES = {"requirements": "requirements.md", "plan": "plan.md", "tasks": "tasks.md", "spec": "spec.md"}
-REQ_RE = sdd.REQ_ROW_RE          # один ответчик на вид id требования
+REQ_RE = sdd.REQ_ROW_RE  # один ответчик на вид id требования
 
 
 def _svc():
     from ..coord.service import CoordService
+
     return CoordService.from_env()
 
 
@@ -38,6 +41,7 @@ def _me() -> str:
     `git config user.name` — только запасной путь, и тогда с предупреждением (`_warn_identity`)."""
     try:
         from ..coord.service import agent_identity
+
         return agent_identity()[0]
     except Exception:
         return "unknown"
@@ -47,6 +51,7 @@ def _warn_identity() -> None:
     """Предупреждения к личности — в stderr: JSON в stdout не меняется, отказа нет."""
     try:
         from ..coord.service import agent_identity, identity_warnings
+
         for w in identity_warnings(*agent_identity()):
             print(f"[warn] {w}", file=sys.stderr)
     except Exception:
@@ -64,11 +69,13 @@ def project_doc(name: str):
     `agents` входит в набор потому, что `SDD/AGENTS.md` — полноправный гейтуемый документ;
     пока у него нет front matter, замечание к нему адресуемо так же, как к остальным — канал возражения не
     обязан ждать гейта."""
-    paths = {"prd": sdd.PRD_CORE,
-             "constitution": sdd.SPECS_DIR / "constitution.md",
-             "architecture": sdd.SPECS_DIR / "architecture.md",
-             "resources": sdd.RESOURCES_DOC,
-             "agents": sdd.ROOT / "AGENTS.md"}
+    paths = {
+        "prd": sdd.PRD_CORE,
+        "constitution": sdd.SPECS_DIR / "constitution.md",
+        "architecture": sdd.SPECS_DIR / "architecture.md",
+        "resources": sdd.RESOURCES_DOC,
+        "agents": sdd.ROOT / "AGENTS.md",
+    }
     path = paths.get((name or "").strip())
     try:
         return path if path is not None and path.exists() else None
@@ -109,50 +116,108 @@ def add(spec_id: str, doc: str, text: str, req: str = "", to: str = "") -> dict:
     увиденных замечаний: одновременный `add` двух ревьюеров иначе получил бы один id."""
     text = (text or "").strip()
     if not text:
-        return {"error": "пустой текст замечания", "hint": 'sdd remark add <spec> --doc plan --text "…"'}
+        return {
+            "error": tr("core.remark.add.1", "пустой текст замечания"),
+            "hint": 'sdd remark add <spec> --doc plan --text "…"',
+        }
     pdoc = project_doc(spec_id)
     if pdoc is None and not (sdd.SPECS_DIR / spec_id).is_dir():
-        return {"error": f"цель '{spec_id}' не найдена: ни спеки specs/{spec_id}, ни документа проекта",
-                "hint": "спека — <type>-<slug>; документ проекта — prd|constitution|architecture|resources|agents"}
+        return {
+            "error": tr(
+                "core.remark.add.2",
+                "цель '{spec_id}' не найдена: ни спеки specs/{spec_id}, ни документа проекта",
+                spec_id=spec_id,
+            ),
+            "hint": tr(
+                "core.remark.add.3",
+                "спека — <type>-<slug>; документ проекта — prd|constitution|architecture|resources|agents",
+            ),
+        }
     if pdoc is not None:
         # У документа проекта нет набора «requirements|plan|tasks|spec»: сам документ и есть цель,
         # поэтому `doc` для него не требуется. Нумерация, состояния и `--req` — те же.
         path, doc = pdoc, doc or spec_id
     else:
         if doc not in DOC_FILES:
-            return {"error": f"doc '{doc}' не из {'|'.join(DOC_FILES)}",
-                    "hint": "--doc requirements|plan|tasks|spec"}
+            return {
+                "error": tr("core.remark.add.4", "doc '{doc}' не из {value2}", doc=doc, value2="|".join(DOC_FILES)),
+                "hint": "--doc requirements|plan|tasks|spec",
+            }
         path = doc_path(spec_id, doc)
         if path is None:
-            return {"error": f"у спеки {spec_id} нет документа {DOC_FILES[doc]}",
-                    "hint": "quick-спека держит всё в spec.md — используйте --doc spec"}
+            return {
+                "error": tr(
+                    "core.remark.add.5",
+                    "у спеки {spec_id} нет документа {value2}",
+                    spec_id=spec_id,
+                    value2=DOC_FILES[doc],
+                ),
+                "hint": tr("core.remark.add.6", "quick-спека держит всё в spec.md — используйте --doc spec"),
+            }
     req = (req or "").strip()
     if req:
         if not REQ_RE.match(req):
-            return {"error": f"req '{req}' не вида REQ-NN/NFR-NN/AIQ-NN", "hint": "--req REQ-04"}
+            return {
+                "error": tr("core.remark.add.7", "req '{req}' не вида REQ-NN/NFR-NN/AIQ-NN", req=req),
+                "hint": "--req REQ-04",
+            }
         if req not in sdd.read_text(path):
-            where = path.name if pdoc is not None else f"{DOC_FILES[doc]} спеки {spec_id}"
-            return {"error": f"{req} не найден в {where}",
-                    "hint": "замечание к несуществующему требованию неадресуемо — проверьте номер"}
+            where = (
+                path.name
+                if pdoc is not None
+                else tr("core.remark.add.8", "{value1} спеки {spec_id}", value1=DOC_FILES[doc], spec_id=spec_id)
+            )
+            return {
+                "error": tr("core.remark.add.9", "{req} не найден в {where}", req=req, where=where),
+                "hint": tr(
+                    "core.remark.add.10", "замечание к несуществующему требованию неадресуемо — проверьте номер"
+                ),
+            }
     by = _me()
-    to = ((to or "").strip() or (sdd.doc_owner(pdoc) if pdoc is not None else spec_owner(spec_id))
-          or by)
+    to = (to or "").strip() or (sdd.doc_owner(pdoc) if pdoc is not None else spec_owner(spec_id)) or by
     try:
         svc = _svc()
-        rid = svc.next_remark_id(spec_id, idempotency_key=f"remark-id:{add_fingerprint(spec_id, by, doc, req, to, text)}")
-        record = {"id": rid, "spec": spec_id, "doc": doc, "req": req, "text": text,
-                  "by": by, "to": to, "state": "open", "at": _now()}
+        rid = svc.next_remark_id(
+            spec_id, idempotency_key=f"remark-id:{add_fingerprint(spec_id, by, doc, req, to, text)}"
+        )
+        record = {
+            "id": rid,
+            "spec": spec_id,
+            "doc": doc,
+            "req": req,
+            "text": text,
+            "by": by,
+            "to": to,
+            "state": "open",
+            "at": _now(),
+        }
         out = svc.emit("remark", f"spec:{spec_id}", record, idempotency_key=f"remark:{rid}:open")
         published = _published_event(svc, out.get("cursor"))
-    except Exception as exc:                      # канал без доставки хуже отсутствия канала
-        return {"error": f"координация недоступна ({sdd.redact_dsn(exc)}) — замечание НЕ создано",
-                "hint": "docker compose up -d coord-db; затем повторите — ключ идемпотентности защитит от дубля"}
+    except Exception as exc:  # канал без доставки хуже отсутствия канала
+        return {
+            "error": tr(
+                "core.remark.add.11",
+                "координация недоступна ({value1}) — замечание НЕ создано",
+                value1=sdd.redact_dsn(exc),
+            ),
+            "hint": tr(
+                "core.remark.add.12",
+                "docker compose up -d coord-db; затем повторите — ключ идемпотентности защитит от дубля",
+            ),
+        }
     mismatch = [k for k in ("id", "text", "by", "to") if (published or {}).get(k) != record[k]]
     if mismatch:
-        lying = (published or {}).get("id") or "событие не найдено"
-        return {"error": f"замечание НЕ создано: под этим ключом уже лежит другое ({lying})",
-                "hint": "тексты различаются? сообщите об этом — ключ обязан их различать; "
-                        "повтор той же команды вернул бы ту же запись без ошибки"}
+        lying = (published or {}).get("id") or tr("core.remark.add.13", "событие не найдено")
+        return {
+            "error": tr(
+                "core.remark.add.14", "замечание НЕ создано: под этим ключом уже лежит другое ({lying})", lying=lying
+            ),
+            "hint": tr(
+                "core.remark.add.15",
+                "тексты различаются? сообщите об этом — ключ обязан их различать; повтор той же команды вернул "
+                "бы ту же запись без ошибки",
+            ),
+        }
     return record
 
 
@@ -179,13 +244,27 @@ def listing(spec_id: str | None = None, mine: bool = False, only_open: bool = Fa
     try:
         state = _svc().remarks(spec=spec_id)
     except Exception as exc:
-        return {"error": f"координация недоступна ({sdd.redact_dsn(exc)})", "hint": "docker compose up -d coord-db"}
+        return {
+            "error": tr(
+                "core.remark.listing.1",
+                "координация недоступна ({value1})",
+                value1=sdd.redact_dsn(exc),
+            ),
+            "hint": "docker compose up -d coord-db",
+        }
     from .approve import same_person
-    rows = [r for r in state["remarks"]
-            if (not who or same_person(r.get("to"), who)) and (not only_open or r.get("state") == "open")]
-    return {"remarks": rows, "since_cursor": state["since_cursor"],
-            "orphan_resolves": state["orphan_resolves"],
-            "filters": {"spec": spec_id or "", "to": who, "open": bool(only_open)}}
+
+    rows = [
+        r
+        for r in state["remarks"]
+        if (not who or same_person(r.get("to"), who)) and (not only_open or r.get("state") == "open")
+    ]
+    return {
+        "remarks": rows,
+        "since_cursor": state["since_cursor"],
+        "orphan_resolves": state["orphan_resolves"],
+        "filters": {"spec": spec_id or "", "to": who, "open": bool(only_open)},
+    }
 
 
 def resolve(rid: str, state: str, why: str = "") -> dict:
@@ -194,44 +273,102 @@ def resolve(rid: str, state: str, why: str = "") -> dict:
     команда: событие живёт в окне retention, а журнал — навсегда. Пишет только в ветке спеки или в default-ветке
     (`journal_place`); иначе `journal: null`, причина в `journal_error` и готовая строка в `journal_line`."""
     if state not in ("accepted", "rejected"):
-        return {"error": f"state '{state}' не из accepted|rejected", "hint": "--accepted или --rejected --why '…'"}
+        return {
+            "error": tr(
+                "core.remark.resolve.1",
+                "state '{state}' не из accepted|rejected",
+                state=state,
+            ),
+            "hint": tr(
+                "core.remark.resolve.2",
+                "--accepted или --rejected --why '…'",
+            ),
+        }
     why = (why or "").strip()
     if state == "rejected" and not why:
-        return {"error": "--rejected требует --why", "hint": "отклонение без причины — это молчание, а не решение"}
+        return {
+            "error": tr(
+                "core.remark.resolve.3",
+                "--rejected требует --why",
+            ),
+            "hint": tr(
+                "core.remark.resolve.4",
+                "отклонение без причины — это молчание, а не решение",
+            ),
+        }
     if "#" not in rid:
-        return {"error": f"id '{rid}' не вида <spec>#<n>", "hint": "sdd remark list --open"}
+        return {
+            "error": tr("core.remark.resolve.5", "id '{rid}' не вида <spec>#<n>", rid=rid),
+            "hint": "sdd remark list --open",
+        }
     spec_id = rid.split("#", 1)[0]
     try:
         svc = _svc()
         current = {r["id"]: r for r in svc.remarks(spec=spec_id)["remarks"]}.get(rid)
     except Exception as exc:
-        return {"error": f"координация недоступна ({sdd.redact_dsn(exc)}) — решение НЕ записано",
-                "hint": "docker compose up -d coord-db"}
+        return {
+            "error": tr(
+                "core.remark.resolve.6",
+                "координация недоступна ({value1}) — решение НЕ записано",
+                value1=sdd.redact_dsn(exc),
+            ),
+            "hint": "docker compose up -d coord-db",
+        }
     if current is None:
-        return {"error": f"замечание {rid} не найдено", "hint": "sdd remark list --spec " + spec_id}
+        return {
+            "error": tr("core.remark.resolve.7", "замечание {rid} не найдено", rid=rid),
+            "hint": "sdd remark list --spec " + spec_id,
+        }
     if current.get("state") != "open":
-        return {"error": f"замечание {rid} уже закрыто ({current['state']})",
-                "hint": "переход только open → accepted|rejected; спорное решение обсуждается в новой спеке"}
-    record = {**{k: v for k, v in current.items() if k != "cursor"},
-              "state": state, "why": why, "resolved_by": _me(), "at": _now()}   # by — автор, resolved_by — закрывший
+        return {
+            "error": tr(
+                "core.remark.resolve.8", "замечание {rid} уже закрыто ({state})", rid=rid, state=current["state"]
+            ),
+            "hint": tr(
+                "core.remark.resolve.9",
+                "переход только open → accepted|rejected; спорное решение обсуждается в новой спеке",
+            ),
+        }
+    record = {
+        **{k: v for k, v in current.items() if k != "cursor"},
+        "state": state,
+        "why": why,
+        "resolved_by": _me(),
+        "at": _now(),
+    }  # by — автор, resolved_by — закрывший
     try:
         svc.emit("remark", f"spec:{spec_id}", record, idempotency_key=f"remark:{rid}:{state}")
     except Exception as exc:
-        return {"error": f"координация недоступна ({sdd.redact_dsn(exc)}) — решение НЕ записано",
-                "hint": "docker compose up -d coord-db"}
+        return {
+            "error": tr(
+                "core.remark.resolve.10",
+                "координация недоступна ({value1}) — решение НЕ записано",
+                value1=sdd.redact_dsn(exc),
+            ),
+            "hint": "docker compose up -d coord-db",
+        }
     line = None
     try:
         line = format_journal_line(record)
         reason, hint = journal_place(spec_id)
-        if reason:                                # решение в ленте, строка не легла в чужую историю: причина и
-            return {**record, "journal": None, "journal_error": reason, "journal_line": line}   # готовая строка
+        if reason:  # решение в ленте, строка не легла в чужую историю: причина и
+            return {**record, "journal": None, "journal_error": reason, "journal_line": line}  # готовая строка
         journal_line(record)
-    except sdd.JournalLineRefused as exc:         # в хвосте причины — голова записи; строка НЕ записана,
-        return {**record, "journal": None,        # отказ называет образец и безопасную форму, решение в ленте уже есть
-                "journal_error": str(exc), "journal_refused": exc.reason, "journal_line": line}
-    except Exception as exc:                      # решение уже в ленте, и отменить его нельзя —
-        return {**record, "journal": None,        # команда не падает traceback'ом и не притворяется, что всё
-                "journal_error": f"{type(exc).__name__}: {exc}", "journal_line": line}   # прошло: оба факта в ответе
+    except sdd.JournalLineRefused as exc:  # в хвосте причины — голова записи; строка НЕ записана,
+        return {
+            **record,
+            "journal": None,  # отказ называет образец и безопасную форму, решение в ленте уже есть
+            "journal_error": str(exc),
+            "journal_refused": exc.reason,
+            "journal_line": line,
+        }
+    except Exception as exc:  # решение уже в ленте, и отменить его нельзя —
+        return {
+            **record,
+            "journal": None,  # команда не падает traceback'ом и не притворяется, что всё
+            "journal_error": f"{type(exc).__name__}: {exc}",
+            "journal_line": line,
+        }  # прошло: оба факта в ответе
     return {**record, "journal": line, **({"journal_hint": hint} if hint else {})}
 
 
@@ -261,31 +398,67 @@ def journal_place(spec_id: str) -> tuple[str | None, str | None]:
         # искал бы поломку дерева вместо того, чтобы узнать, где запись решения вообще живёт.
         # Набор имён берётся у ПРОДУКТА (`project_doc`), а не вторым списком здесь.
         if project_doc(spec_id) is not None:
-            return (f"{spec_id} — документ проекта, а не спека: журнала у таких документов нет как "
-                    f"класса, и строке решения негде лежать. Решение остаётся в ленте замечаний: "
-                    f"sdd remark list --spec {spec_id}"), None
-        return f"каталога спеки нет в дереве ({_rel(sdd.SPECS_DIR / spec_id)})", None
+            return (
+                tr(
+                    "core.remark.journal_place.1",
+                    "{spec_id} — документ проекта, а не спека: журнала у таких документов нет как класса, и строке "
+                    "решения негде лежать. Решение остаётся в ленте замечаний: sdd remark list --spec {spec_id}",
+                    spec_id=spec_id,
+                )
+            ), None
+        return tr(
+            "core.remark.journal_place.2",
+            "каталога спеки нет в дереве ({value1})",
+            value1=_rel(sdd.SPECS_DIR / spec_id),
+        ), None
     from . import hooks
+
     cwd = str(sdd.REPO)
     try:
         branch = hooks.git("symbolic-ref", "--quiet", "--short", "HEAD", check=False, cwd=cwd).strip()
         if not branch:
-            hooks.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=cwd)   # не читается — GitError ниже
-            return "HEAD не ветка (detached)", None
+            hooks.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=cwd)  # не читается — GitError ниже
+            return tr("core.remark.journal_place.3", "HEAD не ветка (detached)"), None
         default = hooks.default_branch(cwd)
     except Exception as exc:
-        return f"git недоступен или HEAD не читается ({type(exc).__name__}: {exc})", None
-    docs = f"отдельной docs-веткой спеки (docs/{spec_id}-…)"
+        return tr(
+            "core.remark.journal_place.4",
+            "git недоступен или HEAD не читается ({value1}: {exc})",
+            value1=type(exc).__name__,
+            exc=exc,
+        ), None
+    docs = tr("core.remark.journal_place.5", "отдельной docs-веткой спеки (docs/{spec_id}-…)", spec_id=spec_id)
     if branch == default:
         if sdd.gates_mode() == "mr":
-            return None, (f"режим mr: строка записана в default-ветку {default}, а она агентам не цель коммита — "
-                          f"перенесите строку {docs} и MR")
+            return None, (
+                tr(
+                    "core.remark.journal_place.6",
+                    "режим mr: строка записана в default-ветку {default}, а она агентам не цель коммита — перенесите "
+                    "строку {docs} и MR",
+                    default=default,
+                    docs=docs,
+                )
+            )
         return None, None
     if branch_spec(branch) != spec_id:
-        return f"ветка {branch} не ветка спеки {spec_id} и не default-ветка {default}", None
+        return tr(
+            "core.remark.journal_place.7",
+            "ветка {branch} не ветка спеки {spec_id} и не default-ветка {default}",
+            branch=branch,
+            spec_id=spec_id,
+            default=default,
+        ), None
     if re.search(rf"(?:^|/){re.escape(spec_id)}{TASK_BRANCH_TAIL}", branch):
-        return None, (f"ветка {branch} — ветка задачи: строка уедет в {default} только вместе с кодом задачи; "
-                      f"решение без кода — {docs}")
+        return None, (
+            tr(
+                "core.remark.journal_place.8",
+                "ветка {branch} — ветка задачи: строка уедет в {default} только вместе с кодом задачи; решение без кода "
+                "— {docs}",
+                branch=branch,
+                default=default,
+                docs=docs,
+            )
+        )
     return None, None
 
 
@@ -304,8 +477,17 @@ def format_journal_line(record: dict) -> str:
     first = sdd.journal_line_text(record["text"])
     why = sdd.journal_line_text(record.get("why") or "")
     tail = f" — {why}" if why else ""
-    body = (f"{record['id']} {record['state']} (автор {record['by']}, {record['doc']}"
-            f"{' ' + record['req'] if record['req'] else ''}): {first}{tail}")
+    body = doc_text(
+        "core.remark.format_journal_line.1",
+        "{id} {state} (автор {by}, {doc}{value5}): {first}{tail}",
+        id=record["id"],
+        state=record["state"],
+        by=record["by"],
+        doc=record["doc"],
+        value5=" " + record["req"] if record["req"] else "",
+        first=first,
+        tail=tail,
+    )
     # Голова — одним сборщиком: подписант с трубой не сдвинет поля в «| evidence |».
     return sdd.journal_record(record.get("resolved_by") or _me(), "remark", body, stamp=record["at"])
 
@@ -316,13 +498,17 @@ def journal_line(record: dict) -> str:
     живёт в окне retention, журнал — в истории git. Где писать, решает `resolve` через `journal_place`;
     `JournalLineRefused` — цитата записи в хвосте, строка НЕ записана."""
     from .taskcmd import journal_append
+
     line = format_journal_line(record)
     if journal_append(record["spec"], line) is None:
-        raise FileNotFoundError(f"спеки specs/{record['spec']} нет — строка не записана")
+        raise FileNotFoundError(
+            tr("core.remark.journal_line.1", "спеки specs/{spec} нет — строка не записана", spec=record["spec"])
+        )
     return line
 
 
 # ------------------------------------------------------------------ CLI
+
 
 def run_add(args) -> int:
     _warn_identity()
@@ -337,42 +523,92 @@ def run_list(args) -> int:
     if "error" not in out:
         for r in out["remarks"]:
             where = f"{r['doc']}{' ' + r['req'] if r.get('req') else ''}"
-            print(f"  {r['state']:9} {r['id']:24} {where:22} → {r['to']}: {r['text'].splitlines()[0][:70]}",
-                  file=sys.stderr)
+            print(
+                f"  {r['state']:9} {r['id']:24} {where:22} → {r['to']}: {r['text'].splitlines()[0][:70]}",
+                file=sys.stderr,
+            )
         if out["orphan_resolves"]:
-            print(f"[warn] потеряны события add у замечаний: {', '.join(out['orphan_resolves'])} — "
-                  f"их решения видны, а текст нет (вычищено gc)", file=sys.stderr)
-        print(f"[info] состояние собрано с курсора {out['since_cursor']}; полноту истории клиент не "
-              f"проверяет — доказанная потеря только в orphan_resolves", file=sys.stderr)
-    return _emit(out, ok=lambda o: f"замечаний: {len(o['remarks'])}")
+            print(
+                tr(
+                    "core.remark.run_list.1",
+                    "[warn] потеряны события add у замечаний: {value1} — их решения видны, а текст нет (вычищено gc)",
+                    value1=", ".join(out["orphan_resolves"]),
+                ),
+                file=sys.stderr,
+            )
+        print(
+            tr(
+                "core.remark.run_list.2",
+                "[info] состояние собрано с курсора {since_cursor}; полноту истории клиент не проверяет — доказанная "
+                "потеря только в orphan_resolves",
+                since_cursor=out["since_cursor"],
+            ),
+            file=sys.stderr,
+        )
+    return _emit(out, ok=lambda o: tr("core.remark.run_list.3", "замечаний: {len}", len=len(o["remarks"])))
 
 
 def run_resolve(args) -> int:
     _warn_identity()
     state = "accepted" if args.accepted else "rejected"
     out = resolve(args.id, state, args.why)
-    if "journal_error" in out:                    # решение опубликовано, строка журнала не записана: это не
-        sdd.setup_stdout()                        # успех и не молчание — оба факта названы, rc требует действия
+    if "journal_error" in out:  # решение опубликовано, строка журнала не записана: это не
+        sdd.setup_stdout()  # успех и не молчание — оба факта названы, rc требует действия
         print(json.dumps(out, ensure_ascii=False, indent=2))
-        journal = _rel(sdd.SPECS_DIR / out['spec'] / 'journal.md')
-        reason = out.get("journal_refused")       # совет — по МАШИННОЙ причине отказа
-        if reason == "head_in_tail":              # цитата записи в причине — безопасная форма
-            advice = (f"перепишите цитату в строке journal_line в безопасной форме (экранируйте трубы `\\|` или "
-                      f"снимите ведущий дефис) и допишите её в {journal} в ветке спеки")
-        elif reason == "bad_field":               # труба/пустота в подписанте, виде или штампе — чинится имя, не цитата
-            advice = (f"поле головы (подписант из git user.name / .sdd/agent, вид, штамп) пусто или несёт трубу `|` — "
-                      f"исправьте имя подписанта и допишите строку в {journal} руками в форме "
-                      f"`- <дата> <время> | <кто> | remark | …`")
+        journal = _rel(sdd.SPECS_DIR / out["spec"] / "journal.md")
+        reason = out.get("journal_refused")  # совет — по МАШИННОЙ причине отказа
+        if reason == "head_in_tail":  # цитата записи в причине — безопасная форма
+            advice = tr(
+                "core.remark.run_resolve.1",
+                "перепишите цитату в строке journal_line в безопасной форме (экранируйте трубы `\\|` или снимите "
+                "ведущий дефис) и допишите её в {journal} в ветке спеки",
+                journal=journal,
+            )
+        elif reason == "bad_field":  # труба/пустота в подписанте, виде или штампе — чинится имя, не цитата
+            advice = tr(
+                "core.remark.run_resolve.2",
+                "поле головы (подписант из git user.name / .sdd/agent, вид, штамп) пусто или несёт трубу `|` — "
+                "исправьте имя подписанта и допишите строку в {journal} руками в форме `- <дата> <время> | <кто> | "
+                "remark | …`",
+                journal=journal,
+            )
         elif reason == "no_head":
-            advice = (f"у строки нет головы записи — соберите её как `- <дата> <время> | <кто> | remark | …` "
-                      f"и допишите в {journal} в ветке спеки")
+            advice = tr(
+                "core.remark.run_resolve.3",
+                "у строки нет головы записи — соберите её как `- <дата> <время> | <кто> | remark | …` и допишите в "
+                "{journal} в ветке спеки",
+                journal=journal,
+            )
         else:
-            advice = (f"допишите строку journal_line в {journal} в ветке спеки и закоммитьте; решение без кода "
-                      f"задачи — отдельной docs-веткой спеки (docs/{out['spec']}-…)")
-        print(f"[ERROR] решение {out['id']} → {out['state']} ОПУБЛИКОВАНО, но строка журнала не записана "
-              f"({out['journal_error']}) — {advice}", file=sys.stderr)
+            advice = tr(
+                "core.remark.run_resolve.4",
+                "допишите строку journal_line в {journal} в ветке спеки и закоммитьте; решение без кода задачи — "
+                "отдельной docs-веткой спеки (docs/{spec}-…)",
+                journal=journal,
+                spec=out["spec"],
+            )
+        print(
+            tr(
+                "core.remark.run_resolve.5",
+                "[ERROR] решение {id} → {state} ОПУБЛИКОВАНО, но строка журнала не записана ({journal_error}) — {advice}",
+                id=out["id"],
+                state=out["state"],
+                journal_error=out["journal_error"],
+                advice=advice,
+            ),
+            file=sys.stderr,
+        )
         return 1
-    rc = _emit(out, ok=lambda o: f"{o['id']} {o['state']}; строка в journal спеки {o['spec']}")
+    rc = _emit(
+        out,
+        ok=lambda o: tr(
+            "core.remark.run_resolve.6",
+            "{id} {state}; строка в journal спеки {spec}",
+            id=o["id"],
+            state=o["state"],
+            spec=o["spec"],
+        ),
+    )
     if out.get("journal_hint"):
         print(f"[warn] {out['journal_hint']}", file=sys.stderr)
     return rc
@@ -380,7 +616,7 @@ def run_resolve(args) -> int:
 
 def _emit(out: dict, ok) -> int:
     sdd.setup_stdout()
-    print(json.dumps(out, ensure_ascii=False, indent=2))          # stdout — ровно один JSON
+    print(json.dumps(out, ensure_ascii=False, indent=2))  # stdout — ровно один JSON
     if "error" in out:
         print(f"[ERROR] {out['error']}" + (f" — {out['hint']}" if out.get("hint") else ""), file=sys.stderr)
         return 1
@@ -389,28 +625,48 @@ def _emit(out: dict, ok) -> int:
 
 
 def register(sub) -> None:
-    p = sub.add_parser("remark", help="замечание ревьюера как данные: add | list | resolve")
+    p = sub.add_parser(
+        "remark", help=tr("core.remark.register.1", "замечание ревьюера как данные: add | list | resolve")
+    )
     s = p.add_subparsers(dest="remark_cmd", required=True)
-    a = s.add_parser("add", help="создать замечание к документу спеки или проекта")
-    a.add_argument("spec", help="<spec-id> ИЛИ документ проекта: prd|constitution|architecture|resources|agents")
+    a = s.add_parser("add", help=tr("core.remark.register.2", "создать замечание к документу спеки или проекта"))
+    a.add_argument(
+        "spec",
+        help=tr(
+            "core.remark.register.3", "<spec-id> ИЛИ документ проекта: prd|constitution|architecture|resources|agents"
+        ),
+    )
     # `--doc` обязателен только у спеки: у документа проекта сам документ и есть цель,
     # и требовать для него выбор из набора спековых документов значило бы требовать бессмыслицу.
-    a.add_argument("--doc", default="", choices=sorted(DOC_FILES) + [""],
-                   help="документ спеки (для документа проекта не нужен)")
-    a.add_argument("--req", default="", help="REQ-NN/NFR-NN, к которому относится замечание")
-    a.add_argument("--text", required=True, help="текст замечания")
-    a.add_argument("--to", default="", help="адресат (по умолчанию — owner спеки)")
+    a.add_argument(
+        "--doc",
+        default="",
+        choices=sorted(DOC_FILES) + [""],
+        help=tr("core.remark.register.4", "документ спеки (для документа проекта не нужен)"),
+    )
+    a.add_argument(
+        "--req", default="", help=tr("core.remark.register.5", "REQ-NN/NFR-NN, к которому относится замечание")
+    )
+    a.add_argument("--text", required=True, help=tr("core.remark.register.6", "текст замечания"))
+    a.add_argument("--to", default="", help=tr("core.remark.register.7", "адресат (по умолчанию — owner спеки)"))
     a.set_defaults(func=run_add)
-    ls = s.add_parser("list", help="замечания как данные")
-    ls.add_argument("--spec", default="", help="только этой спеки")
-    ls.add_argument("--mine", action="store_true", help="адресованные мне (личность агента: SDD_HOLDER, .sdd/agent, SDD_AGENT; иначе git config)")
-    ls.add_argument("--open", action="store_true", help="только открытые")
-    ls.add_argument("--to", default="", help="адресованные этому агенту")
+    ls = s.add_parser("list", help=tr("core.remark.register.8", "замечания как данные"))
+    ls.add_argument("--spec", default="", help=tr("core.remark.register.9", "только этой спеки"))
+    ls.add_argument(
+        "--mine",
+        action="store_true",
+        help=tr(
+            "core.remark.register.10",
+            "адресованные мне (личность агента: SDD_HOLDER, .sdd/agent, SDD_AGENT; иначе git config)",
+        ),
+    )
+    ls.add_argument("--open", action="store_true", help=tr("core.remark.register.11", "только открытые"))
+    ls.add_argument("--to", default="", help=tr("core.remark.register.12", "адресованные этому агенту"))
     ls.set_defaults(func=run_list)
-    r = s.add_parser("resolve", help="закрыть замечание решением")
+    r = s.add_parser("resolve", help=tr("core.remark.register.13", "закрыть замечание решением"))
     r.add_argument("id", help="<spec>#<n>")
     g = r.add_mutually_exclusive_group(required=True)
-    g.add_argument("--accepted", action="store_true", help="учтено")
-    g.add_argument("--rejected", action="store_true", help="отклонено (требует --why)")
-    r.add_argument("--why", default="", help="обоснование (обязательно для --rejected)")
+    g.add_argument("--accepted", action="store_true", help=tr("core.remark.register.14", "учтено"))
+    g.add_argument("--rejected", action="store_true", help=tr("core.remark.register.15", "отклонено (требует --why)"))
+    r.add_argument("--why", default="", help=tr("core.remark.register.16", "обоснование (обязательно для --rejected)"))
     r.set_defaults(func=run_resolve)

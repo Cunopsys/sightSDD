@@ -6,6 +6,7 @@
 Ресурсы — `kind:name` из реестра (`registry_doc()`: `specs/resources.md`, иначе `specs/architecture.md`);
 задачи `tasks.md` парсятся (deps, resources) для графа и координации.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -23,18 +24,21 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from ..i18n import Languages, doc_text, tr, using
+
 SCHEMA_VERSION = "1"
 
 # ------------------------------------------------------------ корень и конфиг
 
-def find_root(start: str | os.PathLike | None = None) -> Path | None:
-    """SDD-корень (папка с AGENTS.md, specs/, profiles/): SDD_ROOT → вверх от cwd."""
-    env = os.environ.get("SDD_ROOT")
+
+def find_root(start: str | os.PathLike | None = None, *, exact: bool = False) -> Path | None:
+    """Поиск от SDD_ROOT или вверх от cwd. Для init проверяем только сам каталог назначения."""
+    env = None if exact else os.environ.get("SDD_ROOT")
     if env:
         p = Path(env).resolve()
         return p if (p / "AGENTS.md").exists() else None
     here = Path(start or os.getcwd()).resolve()
-    for c in [here, *here.parents]:
+    for c in [here] if exact else [here, *here.parents]:
         if (c / "SDD" / "AGENTS.md").exists() and (c / "SDD" / "specs").is_dir():
             return c / "SDD"
         if (c / "AGENTS.md").exists() and (c / "specs").is_dir() and (c / "profiles").is_dir():
@@ -51,7 +55,7 @@ ADR_DIR = ROOT / "adr"
 PRD_CORE = ROOT / "prd" / "core.md"
 APPROVALS_DIR = ROOT / "approvals"
 PROFILES_DIR = ROOT / "profiles"
-SKILLS_DIR = ROOT / "skills"        # каталог рецептов: `skills:` профиля → файл
+SKILLS_DIR = ROOT / "skills"  # каталог рецептов: `skills:` профиля → файл
 ARCHITECTURE = SPECS_DIR / "architecture.md"
 # Замороженные каталоги SDD-корня: история чужого процесса, которую импорт хранит байт
 # в байт. Список один: `validate.doc_paths` их не обходит, в `SOURCE_DIRS`,
@@ -62,6 +66,8 @@ FROZEN_DIRS = ("legacy",)
 def frozen_dirs() -> set[Path]:
     """Пути замороженных каталогов текущего корня (`ROOT / name`); каталога нет — пропускать нечего."""
     return {ROOT / name for name in FROZEN_DIRS}
+
+
 RESOURCES_DOC = SPECS_DIR / "resources.md"
 CONFIG_FILE = REPO / "sdd.toml"
 
@@ -71,6 +77,7 @@ def parse_config_text(text: str) -> dict:
     `[hooks]` базы MR читаются тем же разбором, что и рабочее дерево. Читатель один — `tomllib` (Python 3.11+,
     минимум пакета): второй, «упрощённый» разборщик молча расходился бы с ним на формах, которых нет в шаблоне."""
     import tomllib
+
     return tomllib.loads(text)
 
 
@@ -83,6 +90,33 @@ def config() -> dict:
     with open_text(CONFIG_FILE, encoding="utf-8") as f:
         text = f.read()
     return parse_config_text(text)
+
+
+def project_languages(target: Path | None = None, *, requested=None, personal=None):
+    """Указанный каталог не наследует язык родителя. Отсутствие настроек в старом дереве означает ru."""
+    from .. import i18n
+    from ..i18n import tr
+
+    path = CONFIG_FILE if target is None else target / "sdd.toml"
+    has_config = exists(path)
+    existing = has_config or is_dir(target / "SDD" if target is not None else ROOT)
+    if not existing and target is not None:
+        existing = find_root(target, exact=True) is not None
+    try:
+        if target is None:
+            cfg = config()
+        else:
+            cfg = parse_config_text(read_text(path, encoding="utf-8")) if has_config else {}
+    except (ValueError, OSError) as exc:
+        with i18n.using(i18n.select(existing=existing, personal=personal)):
+            raise ValueError(
+                tr("language.toml", "Не удалось прочитать {path} ({reason})", path=path, reason=exc)
+            ) from exc
+    project = cfg.get("project", {})
+    if not isinstance(project, dict):
+        with i18n.using(i18n.select(existing=existing, personal=personal)):
+            raise ValueError(tr("language.project", "sdd.toml должен задавать [project] как таблицу"))
+    return i18n.select(existing=existing, configured=project.get("lang"), requested=requested, personal=personal)
 
 
 def configured_project_name() -> str | None:
@@ -105,21 +139,37 @@ def project_name() -> str:
 # ------------------------------------------------------------ платформа: чем исполняется sdd
 
 PIN_RE = re.compile(r"^[0-9a-f]{7,40}$")
-PLATFORM_GIT_BUDGET_S = 3.0     # срок на все вызовы git одной проверки: зависший git не держит хук дольше
+PLATFORM_GIT_BUDGET_S = 3.0  # срок на все вызовы git одной проверки: зависший git не держит хук дольше
 # `git rev-parse --local-env-vars` — переменные, привязывающие git к репозиторию. Git запускает хуки проекта с
 # GIT_DIR и GIT_INDEX_FILE (в linked worktree и при `commit -a` — абсолютными); с ними git чекаута платформы читал бы HEAD,
 # индекс и remotes проекта.
-GIT_LOCAL_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-                 "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
-                 "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
-                 "GIT_COMMON_DIR")
+GIT_LOCAL_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+)
 
 
 def platform_git_env(environ=None) -> dict:
     """Окружение git-вызовов по чекауту платформы: окружение процесса без `GIT_LOCAL_ENV` и `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`."""
     source = os.environ if environ is None else environ
-    return {k: v for k, v in source.items()
-            if k.upper() not in GIT_LOCAL_ENV and not k.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    return {
+        k: v
+        for k, v in source.items()
+        if k.upper() not in GIT_LOCAL_ENV and not k.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
 
 
 def _git_out(args: list[str], cwd, budget: dict | None = None) -> str | None:
@@ -127,12 +177,21 @@ def _git_out(args: list[str], cwd, budget: dict | None = None) -> str | None:
     `budget` — `{"deadline": <time.monotonic>, "timed_out": bool}` одной проверки: вызов получает остаток срока, после срока не
     запускается; таймаут отмечается в `timed_out`."""
     import subprocess
+
     left = budget["deadline"] - time.monotonic() if budget else PLATFORM_GIT_BUDGET_S
     try:
         if left <= 0:
             raise subprocess.TimeoutExpired(["git", *args], 0)
-        p = subprocess.run(["git", *args], cwd=str(cwd), env=platform_git_env(), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=left)
+        p = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            env=platform_git_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=left,
+        )
     except subprocess.TimeoutExpired:
         if budget is not None:
             budget["timed_out"] = True
@@ -194,10 +253,21 @@ def platform_config_problems(cfg: dict | None = None) -> list[str]:
     if "platform" not in cfg:
         return []
     if not isinstance(cfg["platform"], dict):
-        return ["[platform] в sdd.toml — не таблица: пин и enforce не прочитаны"]
+        return [
+            tr(
+                "core.common.platform_config_problems.1",
+                "[platform] в sdd.toml — не таблица: пин и enforce не прочитаны",
+            )
+        ]
     enforce = cfg["platform"].get("enforce")
     if enforce is not None and not isinstance(enforce, bool):
-        return [f"[platform] enforce = {enforce!r} не распознан (true или false без кавычек) — строгий режим выключен"]
+        return [
+            tr(
+                "core.common.platform_config_problems.2",
+                "[platform] enforce = {enforce!r} не распознан (true или false без кавычек) — строгий режим выключен",
+                enforce=enforce,
+            )
+        ]
     return []
 
 
@@ -227,10 +297,25 @@ def platform_state(pkg_dir=None, repo=None, cfg: dict | None = None, ci: bool | 
     problems = platform_config_problems(cfg)
     pin_valid = pin is None or (isinstance(_platform_section(cfg).get("rev"), str) and bool(PIN_RE.match(pin.lower())))
     budget = {"deadline": time.monotonic() + PLATFORM_GIT_BUDGET_S, "timed_out": False}
-    state = {"placement": "none", "rev": None, "dirty": None, "upstream": None, "behind": None, "pin": pin,
-             "pin_valid": pin_valid, "pin_relation": None, "pin_distance": None, "pin_ahead": None, "pin_behind": None,
-             "toplevel": None, "pkg_dir": str(pkg), "enforce": enforce, "ci": ci, "config_problems": problems,
-             "timed_out": False}
+    state = {
+        "placement": "none",
+        "rev": None,
+        "dirty": None,
+        "upstream": None,
+        "behind": None,
+        "pin": pin,
+        "pin_valid": pin_valid,
+        "pin_relation": None,
+        "pin_distance": None,
+        "pin_ahead": None,
+        "pin_behind": None,
+        "toplevel": None,
+        "pkg_dir": str(pkg),
+        "enforce": enforce,
+        "ci": ci,
+        "config_problems": problems,
+        "timed_out": False,
+    }
     head = (_git_out(["rev-parse", "--show-toplevel", "HEAD"], pkg, budget) or "").split("\n")
     if len(head) >= 2 and head[0].strip() and head[1].strip():
         top = Path(head[0].strip()).resolve()
@@ -252,9 +337,20 @@ def platform_state(pkg_dir=None, repo=None, cfg: dict | None = None, ci: bool | 
             parts = (_git_out(["rev-list", "--left-right", "--count", f"HEAD...{pin}"], top, budget) or "").split()
             if len(parts) == 2 and all(x.isdigit() for x in parts):
                 ahead, behind = int(parts[0]), int(parts[1])
-                state.update(pin_ahead=ahead, pin_behind=behind, pin_distance=ahead + behind,
-                             pin_relation=("equal" if not ahead and not behind else "behind" if not ahead
-                                           else "ahead" if not behind else "diverged"))
+                state.update(
+                    pin_ahead=ahead,
+                    pin_behind=behind,
+                    pin_distance=ahead + behind,
+                    pin_relation=(
+                        "equal"
+                        if not ahead and not behind
+                        else "behind"
+                        if not ahead
+                        else "ahead"
+                        if not behind
+                        else "diverged"
+                    ),
+                )
             elif not budget["timed_out"]:
                 state["pin_relation"] = "unknown"
     state["timed_out"] = budget["timed_out"]
@@ -268,30 +364,100 @@ def platform_warnings(state: dict) -> list[str]:
     pin = state.get("pin")
     out: list[str] = list(state.get("config_problems") or [])
     if state.get("timed_out"):
-        out.append(f"git чекаута платформы не ответил за {PLATFORM_GIT_BUDGET_S:g} с — сверка неполная")
+        out.append(
+            tr(
+                "core.common.platform_warnings.1",
+                "git чекаута платформы не ответил за {PLATFORM_GIT_BUDGET_S:g} с — сверка неполная",
+                PLATFORM_GIT_BUDGET_S=PLATFORM_GIT_BUDGET_S,
+            )
+        )
     if state.get("placement") == "none":
-        return out + (["ревизия платформы неизвестна (пакет не в git) — пин не сверить"] if pin and not state.get("timed_out")
-                      else [])
+        return out + (
+            [
+                tr(
+                    "core.common.platform_warnings.2",
+                    "ревизия платформы неизвестна (пакет не в git) — пин не сверить",
+                )
+            ]
+            if pin and not state.get("timed_out")
+            else []
+        )
     if state.get("placement") != "external":
         return []
     top, rev7, pin7 = state.get("toplevel"), (state.get("rev") or "")[:7], (pin or "")[:7]
     if pin and not state.get("pin_valid"):
-        out.append(f"пин платформы «{pin}» не распознан ([platform] rev — строка sha из 7–40 hex) — сверка пропущена")
+        out.append(
+            tr(
+                "core.common.platform_warnings.3",
+                "пин платформы «{pin}» не распознан ([platform] rev — строка sha из 7–40 hex) — сверка пропущена",
+                pin=pin,
+            )
+        )
     rel, dist = state.get("pin_relation"), state.get("pin_distance")
     if rel == "behind":
-        out.append(f"ревизия {rev7} отстаёт от пина {pin7} на {dist} коммит(ов) — git -C {top} pull или sdd version --pin")
+        out.append(
+            tr(
+                "core.common.platform_warnings.4",
+                "ревизия {rev7} отстаёт от пина {pin7} на {dist} коммит(ов) — git -C {top} pull или sdd version --pin",
+                rev7=rev7,
+                pin7=pin7,
+                dist=dist,
+                top=top,
+            )
+        )
     elif rel == "ahead":
-        out.append(f"ревизия {rev7} впереди пина {pin7} на {dist} коммит(ов) — sdd version --pin, если так задумано")
+        out.append(
+            tr(
+                "core.common.platform_warnings.5",
+                "ревизия {rev7} впереди пина {pin7} на {dist} коммит(ов) — sdd version --pin, если так задумано",
+                rev7=rev7,
+                pin7=pin7,
+                dist=dist,
+            )
+        )
     elif rel == "diverged":
-        out.append(f"ревизия {rev7} разошлась с пином {pin7}: {dist} коммит(ов) расхождения ({state.get('pin_ahead')} своих, "
-                   f"{state.get('pin_behind')} пина) — git -C {top} pull или sdd version --pin")
+        out.append(
+            tr(
+                "core.common.platform_warnings.6",
+                "ревизия {rev7} разошлась с пином {pin7}: {dist} коммит(ов) расхождения ({value4} своих, {value5} пина) "
+                "— git -C {top} pull или sdd version --pin",
+                rev7=rev7,
+                pin7=pin7,
+                dist=dist,
+                value4=state.get("pin_ahead"),
+                value5=state.get("pin_behind"),
+                top=top,
+            )
+        )
     elif rel == "unknown":
-        out.append(f"пин {pin7} неизвестен чекауту {top} — git -C {top} fetch")
+        out.append(
+            tr(
+                "core.common.platform_warnings.7",
+                "пин {pin7} неизвестен чекауту {top} — git -C {top} fetch",
+                pin7=pin7,
+                top=top,
+            )
+        )
     if state.get("behind"):
         upstream = str(state.get("upstream") or "").replace("refs/remotes/", "")
-        out.append(f"чекаут {top} отстаёт от {upstream} на {state['behind']} коммит(ов) по локальным ссылкам — git -C {top} pull")
+        out.append(
+            tr(
+                "core.common.platform_warnings.8",
+                "чекаут {top} отстаёт от {upstream} на {behind} коммит(ов) по локальным ссылкам — git -C {top} pull",
+                top=top,
+                upstream=upstream,
+                behind=state["behind"],
+            )
+        )
     if state.get("dirty"):
-        out.append(f"незакоммиченные правки в {state.get('pkg_dir')} — ревизия {rev7} не описывает исполняемый код")
+        out.append(
+            tr(
+                "core.common.platform_warnings.9",
+                "незакоммиченные правки в {value1} — ревизия {rev7} не описывает исполняемый код",
+                value1=state.get("pkg_dir"),
+                rev7=rev7,
+            )
+        )
     return out
 
 
@@ -303,7 +469,7 @@ def set_platform_pin(config_file: Path, rev: str) -> None:
     path = Path(config_file)
     raw = path.read_bytes()
     bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
-    text = raw[len(bom):].decode("utf-8")
+    text = raw[len(bom) :].decode("utf-8")
     nl = "\r\n" if "\r\n" in text else "\n"
     lines = text.split(nl)
     section, start, new = "", None, None
@@ -316,7 +482,12 @@ def set_platform_pin(config_file: Path, rev: str) -> None:
                 start = i
             continue
         if not section and re.match(r"^\s*platform\s*[.=]", line):
-            raise ValueError("platform задан точечным ключом или inline-таблицей — впишите [platform] rev вручную")
+            raise ValueError(
+                tr(
+                    "core.common.set_platform_pin.1",
+                    "platform задан точечным ключом или inline-таблицей — впишите [platform] rev вручную",
+                )
+            )
         if section == "platform" and re.match(r"^\s*rev\s*=", line):
             lines[i] = f'rev = "{rev}"'
             new = nl.join(lines)
@@ -326,10 +497,16 @@ def set_platform_pin(config_file: Path, rev: str) -> None:
         new = nl.join(lines)
     if new is None:
         body = text if not text or text.endswith(nl) else text + nl
-        new = f"{body}{nl if body else ''}[platform]{nl}rev = \"{rev}\"{nl}"
+        new = f'{body}{nl if body else ""}[platform]{nl}rev = "{rev}"{nl}'
     unreadable = _pin_readback_error(new, rev)
     if unreadable:
-        raise ValueError(f"после записи sdd.toml не читается как [platform] rev ({unreadable}) — впишите пин вручную")
+        raise ValueError(
+            tr(
+                "core.common.set_platform_pin.2",
+                "после записи sdd.toml не читается как [platform] rev ({unreadable}) — впишите пин вручную",
+                unreadable=unreadable,
+            )
+        )
     path.write_bytes(bom + new.encode("utf-8"))
 
 
@@ -371,8 +548,13 @@ def full_sha_problem(key: str, value: str) -> str | None:
     а граница, которая молча указывает не туда, хуже границы, которой нет."""
     if FULL_SHA_RE.fullmatch(value or ""):
         return None
-    return (f"{key} = {value!r}: нужен полный sha коммита (40 знаков hex, 64 — в репозитории sha256); "
-            f"сокращённый совпал бы и с началом другого коммита проекта")
+    return tr(
+        "core.common.full_sha_problem.1",
+        "{key} = {value!r}: нужен полный sha коммита (40 знаков hex, 64 — в репозитории sha256); сокращённый совпал "
+        "бы и с началом другого коммита проекта",
+        key=key,
+        value=value,
+    )
 
 
 DSN_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -410,9 +592,15 @@ def coord_dsn(warn: bool = False) -> str | None:
             # Путь документа платформы здесь стоять не может: этот код исполняется у КАЖДОГО проекта, а
             # документов о контуре платформы шаблон не везёт — совет указывал бы в пустоту. Называем то,
             # что есть у любого проекта: переменную и способ её подать.
-            print(f"[warn] координация не настроена: в [coord] dsn не задана переменная {', '.join(missing)} "
-                  f"(переменные контура — в окружении оболочки, CLI их сам не читает: "
-                  f"set -a; . ./.env; set +a)", file=sys.stderr)
+            print(
+                tr(
+                    "core.common.coord_dsn.1",
+                    "[warn] координация не настроена: в [coord] dsn не задана переменная {value1} (переменные контура — "
+                    "в окружении оболочки, CLI их сам не читает: set -a; . ./.env; set +a)",
+                    value1=", ".join(missing),
+                ),
+                file=sys.stderr,
+            )
         return None
     return DSN_VAR_RE.sub(lambda m: os.environ[m.group(1)], raw)
 
@@ -438,18 +626,27 @@ def coord_contour(dsn: str | None = None) -> str | None:
         return None
 
 
-def announce_contour(prefix: str = "координация", stream=None) -> None:
+def announce_contour(prefix: str | None = None, stream=None) -> None:
     """Печатает контур одной строкой (по умолчанию в stderr: stdout координационных команд — JSON)."""
     contour = coord_contour()
     if contour:
+        if prefix is None:
+            prefix = tr("core.common.announce_contour.1", "координация")
         print(f"[contour] {prefix}: {contour}", file=stream or sys.stderr)
 
 
 _GRAPH_WARNED: set[str] = set()
-GRAPH_HINT = ("адрес — [graph] своего sdd.toml (стенд — без ключа password; сервер — ключ-ссылка "
-              "${FALKOR_PASSWORD} и пароль в окружении сессии, .env); запись — из копии, где она включена: "
-              "sdd graph enable")
-STAND_GRAPH = ("127.0.0.1", 6379)   # умолчание ТЕСТОВ (конформанс, ci-local), не конфигурации
+
+
+def graph_hint() -> str:
+    return tr(
+        "core.common.module.1",
+        "адрес — [graph] своего sdd.toml (стенд — без ключа password; сервер — ключ-ссылка ${FALKOR_PASSWORD} и "
+        "пароль в окружении сессии, .env); запись — из копии, где она включена: sdd graph enable",
+    )
+
+
+STAND_GRAPH = ("127.0.0.1", 6379)  # умолчание ТЕСТОВ (конформанс, ci-local), не конфигурации
 
 
 def _graph_from_config() -> tuple[tuple[str, int, str | None] | None, str | None]:
@@ -458,14 +655,18 @@ def _graph_from_config() -> tuple[tuple[str, int, str | None] | None, str | None
     g = config().get("graph", {}) or {}
     host, port = g.get("host"), g.get("port")
     if not host or not port:
-        return None, "в sdd.toml нет [graph] host/port"
+        return None, tr("core.common._graph_from_config.1", "в sdd.toml нет [graph] host/port")
     raw = g.get("password")
     if raw in (None, ""):
         return (str(host), int(port), None), None
     raw = str(raw)
     missing = sorted({m.group(1) for m in DSN_VAR_RE.finditer(raw) if not os.environ.get(m.group(1))})
     if missing:
-        return None, f"в [graph] password не задана переменная {', '.join(missing)}"
+        return None, tr(
+            "core.common._graph_from_config.2",
+            "в [graph] password не задана переменная {value1}",
+            value1=", ".join(missing),
+        )
     return (str(host), int(port), DSN_VAR_RE.sub(lambda m: os.environ[m.group(1)], raw)), None
 
 
@@ -476,8 +677,11 @@ def _graph_address() -> tuple[tuple[str, int, str | None] | None, str | None]:
     env_host, env_port = os.environ.get("FALKOR_HOST"), os.environ.get("FALKOR_PORT")
     if env_host or env_port:
         g = config().get("graph", {}) or {}
-        return (env_host or str(g.get("host") or STAND_GRAPH[0]), int(env_port or g.get("port") or STAND_GRAPH[1]),
-                os.environ.get("FALKOR_PASSWORD") or None), None
+        return (
+            env_host or str(g.get("host") or STAND_GRAPH[0]),
+            int(env_port or g.get("port") or STAND_GRAPH[1]),
+            os.environ.get("FALKOR_PASSWORD") or None,
+        ), None
     return _graph_from_config()
 
 
@@ -486,7 +690,7 @@ def _graph_answer(for_write: bool) -> tuple[tuple[str, int, str | None] | None, 
     Сторона записи спрашивает адрес и метку копии, сторона чтения — только адрес."""
     address, reason = _graph_address()
     if address is None:
-        return None, "адрес", reason or "контур графа не задан"
+        return None, "адрес", reason or tr("core.common._graph_answer.2", "контур графа не задан")
     refusal = _graph_write_refusal() if for_write else None
     if refusal:
         return None, "метка", refusal
@@ -500,7 +704,15 @@ def graph_contour(*, for_write: bool = True) -> tuple[str, int, str | None] | No
     contour, kind, reason = _graph_answer(for_write)
     if kind == "адрес" and reason not in _GRAPH_WARNED:
         _GRAPH_WARNED.add(reason)
-        print(f"[warn] граф не настроен: {reason} ({GRAPH_HINT})", file=sys.stderr)
+        print(
+            tr(
+                "core.common.graph_contour.2",
+                "[warn] граф не настроен: {reason} ({GRAPH_HINT})",
+                reason=reason,
+                GRAPH_HINT=graph_hint(),
+            ),
+            file=sys.stderr,
+        )
     return contour
 
 
@@ -514,13 +726,17 @@ def graph_refusal() -> tuple[str, str] | None:
     """Почему сторона записи отвечает «нет»: (вид — «адрес» | «метка», текст) либо None. Молчит. Потребитель
     ветвится по ВИДУ, а не по тексту причины."""
     contour, kind, reason = _graph_answer(True)
-    return None if contour is not None else (kind or "адрес", reason or "контур графа не задан")
+    return (
+        None
+        if contour is not None
+        else (kind or "адрес", reason or tr("core.common.graph_refusal.2", "контур графа не задан"))
+    )
 
 
 def graph_unconfigured_reason() -> str:
     """Текст причины стороны записи для отказа потребителя: сначала причина адреса, затем причина метки."""
     refusal = graph_refusal()
-    return refusal[1] if refusal else "контур графа не задан"
+    return refusal[1] if refusal else tr("core.common.graph_unconfigured_reason.1", "контур графа не задан")
 
 
 def stand_key_port(var: str) -> int | None:
@@ -531,13 +747,22 @@ def stand_key_port(var: str) -> int | None:
     `[coord] dsn` и `[graph]` для тестов не читаются — они вправе смотреть на сервер команды.
     Значение не номер порта — ValueError с именем ключа: испорченный ключ не уводит тесты на литерал молча."""
     from .template import STAND_KEYS, STAND_SECTION
+
     stand = config().get(STAND_SECTION)
     key = STAND_KEYS[var]
     if not isinstance(stand, dict) or key not in stand:
         return None
     value = stand[key]
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
-        raise ValueError(f"sdd.toml [{STAND_SECTION}] {key} = {value!r} — не номер порта (целое от 1 до 65535)")
+        raise ValueError(
+            tr(
+                "core.common.stand_key_port.1",
+                "sdd.toml [{STAND_SECTION}] {key} = {value!r} — не номер порта (целое от 1 до 65535)",
+                STAND_SECTION=STAND_SECTION,
+                key=key,
+                value=value,
+            )
+        )
     return value
 
 
@@ -570,6 +795,7 @@ def _copy_identity() -> tuple[str, str]:
     """(корень копии, имя машины) — то, что метка записывает и с чем сверяется. Корень — каталог `sdd.toml`,
     без символических ссылок и регистра пути там, где файловая система к регистру безразлична."""
     import socket
+
     return os.path.normcase(os.path.realpath(CONFIG_FILE.parent)), socket.gethostname()
 
 
@@ -591,12 +817,20 @@ def _graph_write_refusal() -> str | None:
     """Почему ЭТА копия не может писать граф, либо None. Каждая причина называет `sdd graph enable`."""
     marker = _read_graph_marker()
     if marker is None:
-        return "запись графа в этой копии не включена — sdd graph enable"
+        return tr("core.common._graph_write_refusal.1", "запись графа в этой копии не включена — sdd graph enable")
     root, host = _copy_identity()
     if marker.get("root") != root:
-        return f"метка записи графа — от другой копии ({marker.get('root') or '?'}); в этой: sdd graph enable"
+        return tr(
+            "core.common._graph_write_refusal.2",
+            "метка записи графа — от другой копии ({value1}); в этой: sdd graph enable",
+            value1=marker.get("root") or "?",
+        )
     if marker.get("host") != host:
-        return f"метка записи графа — с другой машины ({marker.get('host') or '?'}); на этой: sdd graph enable"
+        return tr(
+            "core.common._graph_write_refusal.3",
+            "метка записи графа — с другой машины ({value1}); на этой: sdd graph enable",
+            value1=marker.get("host") or "?",
+        )
     return None
 
 
@@ -614,25 +848,41 @@ def enable_graph() -> tuple[str, str | None]:
     root, host = _copy_identity()
     marker = _read_graph_marker()
     if marker is not None and marker.get("root") == root and marker.get("host") == host:
-        return f"запись графа уже включена: {root} на машине {host}", None
+        return tr(
+            "core.common.enable_graph.1", "запись графа уже включена: {root} на машине {host}", root=root, host=host
+        ), None
     path = _graph_marker_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"root={root}\nhost={host}\n", encoding="utf-8", newline="\n")
     warning = None
     if _graph_marker_ignored() is False:
-        warning = (f"[warn] метка {GRAPH_MARKER} не игнорируется git — добавьте .sdd/ в .gitignore; закоммиченная "
-                   f"метка в клоне встанет на другой путь и откажет по корню")
-    return (f"запись графа включена: {root} на машине {host}; метка {GRAPH_MARKER}, снять — sdd graph disable",
-            warning)
+        warning = tr(
+            "core.common.enable_graph.2",
+            "[warn] метка {GRAPH_MARKER} не игнорируется git — добавьте .sdd/ в .gitignore; закоммиченная метка в "
+            "клоне встанет на другой путь и откажет по корню",
+            GRAPH_MARKER=GRAPH_MARKER,
+        )
+    return (
+        tr(
+            "core.common.enable_graph.3",
+            "запись графа включена: {root} на машине {host}; метка {GRAPH_MARKER}, снять — sdd graph disable",
+            root=root,
+            host=host,
+            GRAPH_MARKER=GRAPH_MARKER,
+        ),
+        warning,
+    )
 
 
 def disable_graph() -> str:
     """Выключить запись графа из этой копии: снять метку. Без метки — сказать, что снимать нечего."""
     path = _graph_marker_path()
     if not path.is_file():
-        return "запись графа не была включена — снимать нечего"
+        return tr("core.common.disable_graph.1", "запись графа не была включена — снимать нечего")
     path.unlink()
-    return f"запись графа выключена: метка {GRAPH_MARKER} снята"
+    return tr(
+        "core.common.disable_graph.2", "запись графа выключена: метка {GRAPH_MARKER} снята", GRAPH_MARKER=GRAPH_MARKER
+    )
 
 
 # ------------------------------------------- bash для shell-прогонов
@@ -641,7 +891,10 @@ def disable_graph() -> str:
 BASH_VERSION_BUDGET_S = 5.0
 # Что делать, когда GNU bash не нашёлся. Текст один на все места: тесты по нему ПРОПУСКАЮТСЯ, `sdd test`
 # по нему отдаёт rc 2. Механизмы разные, причина одна — расхождение возникает именно между ними.
-GIT_BASH_HINT = "на Windows его даёт Git Bash (например C:/Program Files/Git/usr/bin/bash.exe)"
+
+
+def git_bash_hint() -> str:
+    return tr("core.common.module.2", "на Windows его даёт Git Bash (например C:/Program Files/Git/usr/bin/bash.exe)")
 
 
 def gnu_bash_found() -> tuple[str | None, str]:
@@ -658,24 +911,57 @@ def gnu_bash_found() -> tuple[str | None, str]:
     """
     import shutil
     import subprocess
+
     found = shutil.which("bash")
     if not found:
-        return None, f"GNU bash не найден — {GIT_BASH_HINT}; запустите скрипт вручную"
+        return None, tr(
+            "core.common.gnu_bash_found.1",
+            "GNU bash не найден — {GIT_BASH_HINT}; запустите скрипт вручную",
+            GIT_BASH_HINT=git_bash_hint(),
+        )
     try:
-        p = subprocess.run([found, "--version"], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=BASH_VERSION_BUDGET_S)
+        p = subprocess.run(
+            [found, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=BASH_VERSION_BUDGET_S,
+        )
     except subprocess.TimeoutExpired:
-        return None, (f"{found} не ответил на `--version` за {BASH_VERSION_BUDGET_S:g} с, GNU bash не "
-                      f"подтверждён — {GIT_BASH_HINT}; запустите скрипт вручную")
+        return None, (
+            tr(
+                "core.common.gnu_bash_found.2",
+                "{found} не ответил на `--version` за {BASH_VERSION_BUDGET_S:g} с, GNU bash не подтверждён — "
+                "{GIT_BASH_HINT}; запустите скрипт вручную",
+                found=found,
+                BASH_VERSION_BUDGET_S=BASH_VERSION_BUDGET_S,
+                GIT_BASH_HINT=git_bash_hint(),
+            )
+        )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, (f"{found} не запускается ({type(exc).__name__}), GNU bash не подтверждён — "
-                      f"{GIT_BASH_HINT}; запустите скрипт вручную")
+        return None, (
+            tr(
+                "core.common.gnu_bash_found.3",
+                "{found} не запускается ({value2}), GNU bash не подтверждён — {GIT_BASH_HINT}; запустите скрипт вручную",
+                found=found,
+                value2=type(exc).__name__,
+                GIT_BASH_HINT=git_bash_hint(),
+            )
+        )
     out = (p.stdout or "") + (p.stderr or "")
     if "GNU bash" not in out:
         first = (out.strip().splitlines() or [""])[0]
         # Причина называет, ЧТО нашлось: иначе отказ читался бы как «bash нет» при наличии файла.
-        return None, (f"найден {found}, но это не GNU bash ({first or 'версия не названа'}) — "
-                      f"{GIT_BASH_HINT}; запустите скрипт вручную")
+        return None, (
+            tr(
+                "core.common.gnu_bash_found.4",
+                "найден {found}, но это не GNU bash ({value2}) — {GIT_BASH_HINT}; запустите скрипт вручную",
+                found=found,
+                value2=first or tr("core.common.unknown_version", "версия не названа"),
+                GIT_BASH_HINT=git_bash_hint(),
+            )
+        )
     return found, ""
 
 
@@ -693,18 +979,30 @@ def gnu_bash_reason() -> str:
 
 SPEC_TYPES = ("quick", "feat", "ai", "fix", "refactor", "infra", "arch", "analysis", "ops")
 TYPE_TO_TEMPLATE = {
-    "quick": "quick", "feat": "feature", "ai": "ai-feature", "fix": "bugfix",
-    "refactor": "refactor", "infra": "infrastructure", "arch": "architecture",
-    "analysis": "analysis", "ops": "ops",
+    "quick": "quick",
+    "feat": "feature",
+    "ai": "ai-feature",
+    "fix": "bugfix",
+    "refactor": "refactor",
+    "infra": "infrastructure",
+    "arch": "architecture",
+    "analysis": "analysis",
+    "ops": "ops",
 }
 TYPE_TO_CLASS = {
-    "quick": "quick", "feat": "dev", "ai": "dev", "fix": "dev", "refactor": "dev",
-    "infra": "devops", "arch": "architecture", "analysis": "analysis", "ops": "ops",
+    "quick": "quick",
+    "feat": "dev",
+    "ai": "dev",
+    "fix": "dev",
+    "refactor": "dev",
+    "infra": "devops",
+    "arch": "architecture",
+    "analysis": "analysis",
+    "ops": "ops",
 }
 CLASSES = ("quick", "dev", "devops", "architecture", "analysis", "ops")
 
-SPEC_DIR_RE = re.compile(
-    rf"^(?P<type>{'|'.join(SPEC_TYPES)})-(?P<slug>[a-z0-9][a-z0-9-]*)$")
+SPEC_DIR_RE = re.compile(rf"^(?P<type>{'|'.join(SPEC_TYPES)})-(?P<slug>[a-z0-9][a-z0-9-]*)$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 STATUSES = ("draft", "in-review", "approved", "done", "dropped")
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Za-z0-9_]+\}\}")
@@ -717,7 +1015,7 @@ REQ_KINDS = ("REQ", "NFR", "AIQ")
 REQ_ROW_RE = re.compile(rf"^(?:{'|'.join(REQ_KINDS)})-\d+$")
 # Ссылку с буквенным суффиксом читаем целиком для диагностики, но не признаём её числовую часть ссылкой.
 REQ_CANDIDATE = rf"(?:{'|'.join(REQ_KINDS)})-\d+(?:[^\W\d_]\w*)?"
-REQ_REF_SUFFIX = rf"#((?:{'|'.join(REQ_KINDS)})-\d+)\b"   # хвост ссылки на требование: <spec-id> + это
+REQ_REF_SUFFIX = rf"#((?:{'|'.join(REQ_KINDS)})-\d+)\b"  # хвост ссылки на требование: <spec-id> + это
 
 
 def strip_code(text: str) -> str:
@@ -728,7 +1026,7 @@ def strip_code(text: str) -> str:
     ОДИН текст: по разному тексту они расходятся, и fenced-блок или inline-код дают ложные отказы гейта на
     живых спеках. Живёт в `common`, а не в `validate`, потому что тот же вопрос задают `parse_tasks`, стражи
     таблиц, pre-commit и сборка графа."""
-    text = re.sub(r"```.*?(?:```|\Z)", "", text, flags=re.S)   # незакрытый блок — до конца документа
+    text = re.sub(r"```.*?(?:```|\Z)", "", text, flags=re.S)  # незакрытый блок — до конца документа
     return re.sub(r"`[^`\n]*`", "", text)
 
 
@@ -762,7 +1060,7 @@ def unfilled_findings(text: str) -> list[str]:
     found = PLACEHOLDER_RE.findall(prose)
     if "[NEEDS CLARIFICATION" in prose:
         found.append("[NEEDS CLARIFICATION]")
-    found += REQ_LITERAL_RE.findall(prose)   # литералы REQ-NN/NFR-NN/AIQ-NN — тоже незаполненные плейсхолдеры
+    found += REQ_LITERAL_RE.findall(prose)  # литералы REQ-NN/NFR-NN/AIQ-NN — тоже незаполненные плейсхолдеры
     return found
 
 
@@ -820,22 +1118,24 @@ def is_unfilled(text: str) -> bool:
     — стражи таблиц, ссылок и front matter не держат своего правила (сырое `in` по двойным скобкам), иначе
     пример кода в ячейке или строка `{{ x }}` получали бы у них другой ответ, чем у `validate`."""
     return bool(unfilled_findings(text))
+
+
 CORE_ID_RE = re.compile(r"^(KPI|PS|NG|AP|CON|RISK|OQ)-\d+$")
 
-RESOURCE_KINDS = ("cmp", "db", "env", "pipeline", "secret", "system",
-                  "doc", "data", "contract", "service")
-RESOURCE_RE = re.compile(
-    rf"^(?P<kind>{'|'.join(RESOURCE_KINDS)}):(?P<name>[a-z0-9][a-z0-9-]*)$")
+RESOURCE_KINDS = ("cmp", "db", "env", "pipeline", "secret", "system", "doc", "data", "contract", "service")
+RESOURCE_RE = re.compile(rf"^(?P<kind>{'|'.join(RESOURCE_KINDS)}):(?P<name>[a-z0-9][a-z0-9-]*)$")
 
 TASK_RE = re.compile(
     r"^\s*- \[(?P<done>[ xX])\]\s+(?P<id>T-\d+)\s+"
-    r"(?:\[(?P<prio>P\d)\]\s+)?(?P<rest>.+)$")
+    r"(?:\[(?P<prio>P\d)\]\s+)?(?P<rest>.+)$"
+)
 TASK_REQ_RE = re.compile(rf"(?:→|->)\s*({REQ_CANDIDATE}(?:\s*,\s*{REQ_CANDIDATE})*)")
 TASK_DEPS_RE = re.compile(r"\(deps:\s*([^)]*)\)")
 TASK_RES_RE = re.compile(r"\(resources:\s*([^)]*)\)")
 
 
 # ------------------------------------------------------------------ утилиты
+
 
 def setup_stdout() -> None:
     """UTF-8 вывод на любой консоли (Windows cp1251 иначе падает на «→»)."""
@@ -1020,10 +1320,16 @@ def index_git(*args: str, cwd: Path, batch: bool = False, errors=None):
     файл для вывода ошибок; без него — канал, который вычитывает `communicate`. Долгоживущему процессу нужен файл:
     его канал ошибок, пока процесс жив, никто не читает, и заполненный канал остановил бы git посреди ответа."""
     import subprocess
+
     argv = ["git", *args]
-    return subprocess.Popen(argv, cwd=str(cwd), env=index_git_env(),
-                            stdin=subprocess.PIPE if batch else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE if errors is None else errors)
+    return subprocess.Popen(
+        argv,
+        cwd=str(cwd),
+        env=index_git_env(),
+        stdin=subprocess.PIPE if batch else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if errors is None else errors,
+    )
 
 
 def _index_form(rel: str) -> str:
@@ -1043,6 +1349,7 @@ class _IndexBatch:
         import queue
         import tempfile
         import threading
+
         self.closed = False
         self.errors = tempfile.TemporaryFile()
         try:
@@ -1069,8 +1376,12 @@ class _IndexBatch:
                     return
                 head = line[:-1] if line.endswith(b"\n") else line
                 parts = head.split(b" ")
-                if line.endswith(b"\n") and len(parts) == 3 and _OBJECT_ID_RE.fullmatch(parts[0]) \
-                        and parts[2].isdigit():
+                if (
+                    line.endswith(b"\n")
+                    and len(parts) == 3
+                    and _OBJECT_ID_RE.fullmatch(parts[0])
+                    and parts[2].isdigit()
+                ):
                     size = int(parts[2])
                     body = out.read(size + 1)
                     if len(body) != size + 1 or not body.endswith(b"\n"):
@@ -1091,8 +1402,14 @@ class _IndexBatch:
         lines = [q.encode("utf-8", "surrogateescape") + b"\n" for q in queries]
         for line in lines:
             if len(line) > INDEX_BATCH_WRITE:
-                raise ValueError(f"вопрос пакетному чтению длиннее {INDEX_BATCH_WRITE} байт: его запись могла бы "
-                                 f"ждать git без срока")
+                raise ValueError(
+                    tr(
+                        "core.common.ask.1",
+                        "вопрос пакетному чтению длиннее {INDEX_BATCH_WRITE} байт: его запись могла бы ждать git без "
+                        "срока",
+                        INDEX_BATCH_WRITE=INDEX_BATCH_WRITE,
+                    )
+                )
         out: list[tuple[str, bytes]] = []
         start = 0
         while start < len(lines):
@@ -1110,28 +1427,57 @@ class _IndexBatch:
             self.proc.stdin.write(payload)
             self.proc.stdin.flush()
         except (OSError, ValueError) as exc:
-            raise IndexReadError(INDEX_CONTENT_UNREAD,
-                                 f"git cat-file --batch не принял вопрос ({exc}){self._stderr()}") from exc
+            raise IndexReadError(
+                INDEX_CONTENT_UNREAD,
+                tr(
+                    "core.common._send.1",
+                    "git cat-file --batch не принял вопрос ({exc}){value2}",
+                    exc=exc,
+                    value2=self._stderr(),
+                ),
+            ) from exc
 
     def _receive(self, count: int) -> list[tuple[str, bytes]]:
         import queue
+
         out = []
         for _ in range(count):
             try:
                 kind, body = self.answers.get(timeout=INDEX_GIT_TIMEOUT_S)
             except queue.Empty:
-                raise IndexReadError(INDEX_CONTENT_UNREAD,
-                                     f"git cat-file --batch не ответил за {INDEX_GIT_TIMEOUT_S:g} с") from None
+                raise IndexReadError(
+                    INDEX_CONTENT_UNREAD,
+                    tr(
+                        "core.common._receive.1",
+                        "git cat-file --batch не ответил за {INDEX_GIT_TIMEOUT_S:g} с",
+                        INDEX_GIT_TIMEOUT_S=INDEX_GIT_TIMEOUT_S,
+                    ),
+                ) from None
             if kind == "eof":
-                raise IndexReadError(INDEX_CONTENT_UNREAD, f"ответ git cat-file --batch оборван{self._stderr()}")
+                raise IndexReadError(
+                    INDEX_CONTENT_UNREAD,
+                    tr(
+                        "core.common._receive.2",
+                        "ответ git cat-file --batch оборван{value1}",
+                        value1=self._stderr(),
+                    ),
+                )
             if kind == "form":
-                raise IndexReadError(INDEX_CONTENT_UNREAD, f"ответ git cat-file --batch не в форме: {body!r}")
+                raise IndexReadError(
+                    INDEX_CONTENT_UNREAD,
+                    tr(
+                        "core.common._receive.3",
+                        "ответ git cat-file --batch не в форме: {body!r}",
+                        body=body,
+                    ),
+                )
             out.append((kind, body))
         return out
 
     def _stderr(self) -> str:
         """Конец текста ошибок git, если процесс уже завершился, — для причины отказа."""
         import subprocess
+
         try:
             self.proc.wait(timeout=1)
             size = self.errors.seek(0, os.SEEK_END)
@@ -1145,6 +1491,7 @@ class _IndexBatch:
         """Закрыть вход и дождаться выхода git; `kill` — сначала убить: после сбоя ответа процесс больше не нужен, и
         ждать, пока он допишет вывод, который никто не прочтёт, незачем."""
         import subprocess
+
         if self.closed:
             return
         self.closed = True
@@ -1190,8 +1537,8 @@ class IndexTree:
         self.token = secrets.randbits(62) + 1
         self.failure: IndexReadError | None = None
         self._top_form = os.path.normcase(str(self.top))
-        self._entries: dict[str, str] = {}                          # ключ → путь записи (файл или подмодуль)
-        self._files: dict[str, tuple[str, str, str]] = {}          # ключ → (путь записи, режим, id блоба)
+        self._entries: dict[str, str] = {}  # ключ → путь записи (файл или подмодуль)
+        self._files: dict[str, tuple[str, str, str]] = {}  # ключ → (путь записи, режим, id блоба)
         # ключ каталога → {ключ потомка: (имя, каталог ли, путь от корня git)}
         self._dirs: dict[str, dict[str, tuple[str, bool, str]]] = {"": {}}
         self._collided: dict[str, list[str]] = {}
@@ -1211,19 +1558,35 @@ class IndexTree:
     def _list(self) -> list[tuple[str, str, str]]:
         """Записи индекса (режим, id блоба, путь от корня git) — `git ls-files -s -z`."""
         import subprocess
+
         try:
             proc = index_git("ls-files", "-s", "-z", cwd=self.top)
         except OSError as exc:
-            self._fail(INDEX_CONTENT_UNREAD, f"git ls-files не запущен: {exc}")
+            self._fail(INDEX_CONTENT_UNREAD, tr("core.common._list.1", "git ls-files не запущен: {exc}", exc=exc))
         try:
             out, err = proc.communicate(timeout=INDEX_GIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()
-            self._fail(INDEX_CONTENT_UNREAD, f"git ls-files не ответил за {INDEX_GIT_TIMEOUT_S:g} с")
+            self._fail(
+                INDEX_CONTENT_UNREAD,
+                tr(
+                    "core.common._list.2",
+                    "git ls-files не ответил за {INDEX_GIT_TIMEOUT_S:g} с",
+                    INDEX_GIT_TIMEOUT_S=INDEX_GIT_TIMEOUT_S,
+                ),
+            )
         if proc.returncode != 0:
             text = err.decode("utf-8", "replace").strip()[:200]
-            self._fail(INDEX_CONTENT_UNREAD, f"git ls-files завершился с кодом {proc.returncode}: {text}")
+            self._fail(
+                INDEX_CONTENT_UNREAD,
+                tr(
+                    "core.common._list.3",
+                    "git ls-files завершился с кодом {returncode}: {text}",
+                    returncode=proc.returncode,
+                    text=text,
+                ),
+            )
         records = out.split(b"\0")
         if records[-1] == b"":
             records.pop()
@@ -1231,14 +1594,34 @@ class IndexTree:
         for record in records:
             head, tab, name = record.partition(b"\t")
             fields = head.split(b" ")
-            if (not tab or not name or len(fields) != 3 or fields[0].decode("ascii", "replace") not in INDEX_MODES
-                    or not _OBJECT_ID_RE.fullmatch(fields[1]) or not fields[2].isdigit()):
-                self._fail(INDEX_CONTENT_UNREAD,
-                           f"запись git ls-files не в форме «режим id стадия<TAB>путь»: {record[:120]!r}")
+            if (
+                not tab
+                or not name
+                or len(fields) != 3
+                or fields[0].decode("ascii", "replace") not in INDEX_MODES
+                or not _OBJECT_ID_RE.fullmatch(fields[1])
+                or not fields[2].isdigit()
+            ):
+                self._fail(
+                    INDEX_CONTENT_UNREAD,
+                    tr(
+                        "core.common._list.4",
+                        "запись git ls-files не в форме «режим id стадия<TAB>путь»: {value1!r}",
+                        value1=record[:120],
+                    ),
+                )
             path = name.decode("utf-8", "surrogateescape")
             if fields[2] != b"0":
-                self._fail(INDEX_CONTENT_UNREAD, f"запись индекса {path} в стадии слияния {fields[2].decode()}: "
-                                                 f"неразрешённый конфликт не читается как файл коммита")
+                self._fail(
+                    INDEX_CONTENT_UNREAD,
+                    tr(
+                        "core.common._list.5",
+                        "запись индекса {path} в стадии слияния {value2}: неразрешённый конфликт не читается как файл "
+                        "коммита",
+                        path=path,
+                        value2=fields[2].decode(),
+                    ),
+                )
             entries.append((fields[0].decode(), fields[1].decode(), path))
         return entries
 
@@ -1290,8 +1673,15 @@ class IndexTree:
             asked: list[tuple[str, str]] = []
             for path, kind, body in level:
                 if kind != "tree":
-                    self._fail(INDEX_CONTENT_UNREAD, f"дерево HEAD {path or '.'} не прочитано: git cat-file --batch "
-                                                     f"ответил «{kind}»")
+                    self._fail(
+                        INDEX_CONTENT_UNREAD,
+                        tr(
+                            "core.common._in_head.1",
+                            "дерево HEAD {value1} не прочитано: git cat-file --batch ответил «{kind}»",
+                            value1=path or ".",
+                            kind=kind,
+                        ),
+                    )
                 for form, name, oid in self._tree_entries(path, body, id_size):
                     sub = f"{path}/{name}" if path else name
                     if form == _TREE_DIR:
@@ -1311,9 +1701,19 @@ class IndexTree:
             space = body.find(b" ", at)
             nul = body.find(b"\0", space + 1) if space >= 0 else -1
             if nul < 0 or nul + 1 + id_size > len(body) or not _TREE_MODE_RE.fullmatch(body, at, space):
-                self._fail(INDEX_CONTENT_UNREAD, f"дерево HEAD {path or '.'} не в форме объекта-дерева git")
-            yield int(body[at:space], 8) & _TREE_TYPE_MASK, body[space + 1:nul].decode("utf-8", "surrogateescape"), \
-                body[nul + 1:nul + 1 + id_size].hex()
+                self._fail(
+                    INDEX_CONTENT_UNREAD,
+                    tr(
+                        "core.common._tree_entries.1",
+                        "дерево HEAD {value1} не в форме объекта-дерева git",
+                        value1=path or ".",
+                    ),
+                )
+            yield (
+                int(body[at:space], 8) & _TREE_TYPE_MASK,
+                body[space + 1 : nul].decode("utf-8", "surrogateescape"),
+                body[nul + 1 : nul + 1 + id_size].hex(),
+            )
             at = nul + 1 + id_size
 
     def _add(self, mode: str, sha: str, name: str) -> None:
@@ -1328,7 +1728,7 @@ class IndexTree:
         parts = name.split("/")
         parent = ""
         for i, part in enumerate(parts):
-            rel = "/".join(parts[:i + 1])
+            rel = "/".join(parts[: i + 1])
             child = _index_form(rel)
             is_dir = gitlink or i < len(parts) - 1
             siblings = self._dirs.setdefault(parent, {})
@@ -1350,7 +1750,7 @@ class IndexTree:
         if form == self._top_form:
             return ""
         prefix = self._top_form.rstrip(os.sep) + os.sep
-        return form[len(prefix):] if form.startswith(prefix) else None
+        return form[len(prefix) :] if form.startswith(prefix) else None
 
     def key(self, path) -> str | None:
         """Ключ пути в дереве; None — путь не принадлежит дереву коммита и читается с диска."""
@@ -1370,8 +1770,15 @@ class IndexTree:
     def _check(self, key: str) -> None:
         if key in self._collided:
             names = ", ".join(self._collided[key])
-            self._fail(INDEX_CASE_COLLISION, f"пути индекса различаются только регистром ({names}), а пути здесь "
-                                             f"сравниваются без регистра: какой из них несёт коммит, не выбрать")
+            self._fail(
+                INDEX_CASE_COLLISION,
+                tr(
+                    "core.common._check.1",
+                    "пути индекса различаются только регистром ({names}), а пути здесь сравниваются без регистра: какой "
+                    "из них несёт коммит, не выбрать",
+                    names=names,
+                ),
+            )
 
     def _find(self, key: str, hops: list | None = None) -> tuple[str | None, tuple[str, str, str] | None]:
         """Путь дерева со ссылками, разрешёнными в каждом компоненте: (ключ каталога, None), (ключ файла, запись
@@ -1405,14 +1812,34 @@ class IndexTree:
         if hops[1] is None:
             hops[1] = link[0]
         if hops[0] > INDEX_LINK_HOPS:
-            self._fail(INDEX_LINK_OUTSIDE, f"ссылка {hops[1]}: ссылок на пути больше {INDEX_LINK_HOPS} — цикл или "
-                                           f"слишком длинная цепочка")
+            self._fail(
+                INDEX_LINK_OUTSIDE,
+                tr(
+                    "core.common._follow.1",
+                    "ссылка {value1}: ссылок на пути больше {INDEX_LINK_HOPS} — цикл или слишком длинная цепочка",
+                    value1=hops[1],
+                    INDEX_LINK_HOPS=INDEX_LINK_HOPS,
+                ),
+            )
         text = self._blob(link[2], link[0]).decode("utf-8", "surrogateescape")
         base = posixpath.dirname(link[0])
         target = posixpath.normpath(posixpath.join(base, text))
-        if (not text or text.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", text)
-                or target == ".." or target.startswith("../")):
-            self._fail(INDEX_LINK_OUTSIDE, f"ссылка {link[0]} → {text}: цель вне дерева коммита")
+        if (
+            not text
+            or text.startswith(("/", "\\"))
+            or re.match(r"[A-Za-z]:", text)
+            or target == ".."
+            or target.startswith("../")
+        ):
+            self._fail(
+                INDEX_LINK_OUTSIDE,
+                tr(
+                    "core.common._follow.2",
+                    "ссылка {value1} → {text}: цель вне дерева коммита",
+                    value1=link[0],
+                    text=text,
+                ),
+            )
         # цель не выходит из дерева, поэтому `..` в тексте всегда снимает компонент внутри него
         walked = base.split("/") if base else []
         for part in text.split("/"):
@@ -1423,7 +1850,15 @@ class IndexTree:
                 walked.append(part)
         found, entry = self._find("" if target == "." else _index_form(target), hops)
         if found is None:
-            self._fail(INDEX_LINK_OUTSIDE, f"ссылка {link[0]} → {text}: цели нет в дереве коммита")
+            self._fail(
+                INDEX_LINK_OUTSIDE,
+                tr(
+                    "core.common._follow.3",
+                    "ссылка {value1} → {text}: цели нет в дереве коммита",
+                    value1=link[0],
+                    text=text,
+                ),
+            )
         if entry is not None and text.endswith(("/", "/.")):
             return None, None
         return found, entry
@@ -1442,10 +1877,17 @@ class IndexTree:
             return
         target, entry = self._follow(link, hops)
         if not target or entry is not None or target.rpartition(os.sep)[0] != base:
-            where = f" в тексте ссылки {owner}" if owner else ""
-            self._fail(INDEX_LINK_OUTSIDE, f"ссылка {link[0]}: «..» за ней{where} ведёт от цели ссылки не в её "
-                                           f"каталог — путь читается по-разному там, где ссылка разрешается до «..», "
-                                           f"и там, где после")
+            where = tr("core.common._pardir.1", " в тексте ссылки {owner}", owner=owner) if owner else ""
+            self._fail(
+                INDEX_LINK_OUTSIDE,
+                tr(
+                    "core.common._pardir.2",
+                    "ссылка {value1}: «..» за ней{where} ведёт от цели ссылки не в её каталог — путь читается по-разному "
+                    "там, где ссылка разрешается до «..», и там, где после",
+                    value1=link[0],
+                    where=where,
+                ),
+            )
 
     def _pardirs(self, path) -> None:
         """`..` спрошенного пути — тот же разбор (`_pardir`) для каждого `..`, который снимает компонент внутри
@@ -1480,7 +1922,14 @@ class IndexTree:
                 try:
                     self._batch = _IndexBatch(self.top)
                 except OSError as exc:
-                    raise IndexReadError(INDEX_CONTENT_UNREAD, f"git cat-file --batch не запущен: {exc}") from exc
+                    raise IndexReadError(
+                        INDEX_CONTENT_UNREAD,
+                        tr(
+                            "core.common._ask.1",
+                            "git cat-file --batch не запущен: {exc}",
+                            exc=exc,
+                        ),
+                    ) from exc
             return self._batch.ask(queries)
         except IndexReadError as error:
             self._broken = error
@@ -1489,8 +1938,14 @@ class IndexTree:
         except BaseException as exc:
             # прерванный вопрос оставил бы в канале ответы, которых никто не дождался, и следующий вопрос получил бы
             # чужой ответ: процесс закрыт, а дерево больше не читается
-            self._broken = IndexReadError(INDEX_CONTENT_UNREAD, f"пакетное чтение git cat-file --batch прервано: "
-                                                                f"{exc!r}")
+            self._broken = IndexReadError(
+                INDEX_CONTENT_UNREAD,
+                tr(
+                    "core.common._ask.2",
+                    "пакетное чтение git cat-file --batch прервано: {exc!r}",
+                    exc=exc,
+                ),
+            )
             if self.failure is None:
                 self.failure = self._broken
             self.close(kill=True)
@@ -1501,7 +1956,15 @@ class IndexTree:
         if data is None:
             kind, data = self._ask([sha])[0]
             if kind != "blob":
-                self._fail(INDEX_CONTENT_UNREAD, f"блоб {name} не прочитан: git cat-file --batch ответил «{kind}»")
+                self._fail(
+                    INDEX_CONTENT_UNREAD,
+                    tr(
+                        "core.common._blob.1",
+                        "блоб {name} не прочитан: git cat-file --batch ответил «{kind}»",
+                        name=name,
+                        kind=kind,
+                    ),
+                )
             self._blobs[sha] = data
         return data
 
@@ -1551,7 +2014,13 @@ class IndexTree:
     @staticmethod
     def _plain(pattern: str) -> None:
         if not pattern or "/" in pattern or "\\" in pattern or "**" in pattern:
-            raise ValueError(f"шаблон {pattern!r}: дерево индекса разбирает только шаблон имени одного уровня")
+            raise ValueError(
+                tr(
+                    "core.common._plain.1",
+                    "шаблон {pattern!r}: дерево индекса разбирает только шаблон имени одного уровня",
+                    pattern=pattern,
+                )
+            )
 
     def glob(self, path: Path, pattern: str):
         found = self._locate(path)
@@ -1596,6 +2065,7 @@ class IndexTree:
             raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
         return self._blob(found[1][2], found[1][0])
 
+
 def load_index_tree(top: Path, staged) -> IndexTree:
     """Индекс, который git дал хуку, как дерево коммита (`IndexTree`). `top` — корень git; `staged` — пары (статус,
     путь от корня git) staged-диффа: по ним запись intent-to-add отличается от пустого файла. Сбой git, ответ не той
@@ -1626,7 +2096,7 @@ def dod_span(text: str) -> tuple[int, int] | None:
     head = DOD_HEADER_RE.search(text)
     if not head:
         return None
-    nxt = re.search(r"^#{1,4}\s", text[head.end():], re.M)
+    nxt = re.search(r"^#{1,4}\s", text[head.end() :], re.M)
     return head.end(), (head.end() + nxt.start()) if nxt else len(text)
 
 
@@ -1663,8 +2133,7 @@ def sha256_raw_of(path: Path) -> str:
 def uuid7() -> str:
     """UUIDv7 (RFC 9562): время в старших битах — сортируем, глобально уникален."""
     ms = time.time_ns() // 1_000_000
-    value = ((ms << 80) | (0x7 << 76) | (secrets.randbits(12) << 64)
-             | (0b10 << 62) | secrets.randbits(62))
+    value = (ms << 80) | (0x7 << 76) | (secrets.randbits(12) << 64) | (0b10 << 62) | secrets.randbits(62)
     h = f"{value:032x}"
     return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
 
@@ -1677,7 +2146,7 @@ def list_tokens(value: str | None) -> list[str]:
     return [t.strip() for t in value.strip("[]").split(",") if t.strip()]
 
 
-LIST_KEYS = {"origin", "resources", "resource_kinds", "dod", "skills", "gates", "evidence", "deps"}
+LIST_KEYS = {"origin", "resources", "resource_kinds", "dod", "skills", "gates", "evidence", "deps", "replaces_done"}
 
 
 def sdd_prefix() -> str:
@@ -1691,7 +2160,7 @@ def sdd_prefix() -> str:
 
 def strip_quotes(value: str) -> str:
     v = value.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "'"):
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
         v = v[1:-1]
     return v
 
@@ -1705,13 +2174,15 @@ def strip_comment(value: str) -> str:
             if ch == quote:
                 quote = None
             continue
-        if ch in ("\"", "'"):
-            quote = ch; out.append(ch); continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            continue
         if ch == "#" and (i == 0 or value[i - 1] in " \t"):
             break
         out.append(ch)
     v = "".join(out).strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "'"):
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
         v = v[1:-1]
     return v
 
@@ -1783,7 +2254,9 @@ def with_status(text: str, status: str) -> str:
 
 def redact_dsn(text: str) -> str:
     """Маскирует пароль в DSN вида scheme://user:pass@host внутри произвольного текста (сообщения об ошибках)."""
-    return re.sub(r"(\w+://[^:/@\s]+):\S+@", r"\1:***@", str(text))   # жадно до последнего @ токена: пароль может содержать @
+    return re.sub(
+        r"(\w+://[^:/@\s]+):\S+@", r"\1:***@", str(text)
+    )  # жадно до последнего @ токена: пароль может содержать @
 
 
 def file_front_matter(path: Path):
@@ -1813,12 +2286,12 @@ def set_front_matter_status(path: Path, new_status: str) -> bool:
 
 # ------------------------------------------------------------------ спеки
 
+
 def parse_spec_id(name: str) -> dict | None:
     m = SPEC_DIR_RE.match(name)
     if not m:
         return None
-    return {"type": m.group("type"), "slug": m.group("slug"),
-            "class": TYPE_TO_CLASS[m.group("type")]}
+    return {"type": m.group("type"), "slug": m.group("slug"), "class": TYPE_TO_CLASS[m.group("type")]}
 
 
 def spec_dirs():
@@ -1839,6 +2312,7 @@ def plan_doc(spec_dir: Path) -> Path:
 
 # ------------------------------------------------------- evidence
 
+
 # Голова записи журнала — ОДИН шаблон на всех читателей и писателей: `- <дата> <время> | <кто> | <вид> |`,
 # группы `ts`, `time`, `who`, `kind`. `EVIDENCE_RE`
 # ВЫВОДИТСЯ из него (тот же шаблон с `kind` = evidence) — второго «подобного» шаблона в дереве нет, иначе `validate`
@@ -1847,8 +2321,10 @@ def plan_doc(spec_dir: Path) -> Path:
 # он ходит по целому тексту журнала построчно (`re.M`).
 def journal_head_pattern(kind: str = r"[^|\s][^|]*?") -> str:
     """Текст шаблона головы записи журнала с видом `kind` (regex-фрагмент; умолчание — любой непустой вид)."""
-    return (r"-\s*(?P<ts>\d{4}-\d{2}-\d{2})[ T](?P<time>\d{2}:\d{2})\s*\|\s*(?P<who>[^|]+?)"
-            r"\s*\|\s*(?P<kind>" + kind + r")\s*\|")
+    return (
+        r"-\s*(?P<ts>\d{4}-\d{2}-\d{2})[ T](?P<time>\d{2}:\d{2})\s*\|\s*(?P<who>[^|]+?)"
+        r"\s*\|\s*(?P<kind>" + kind + r")\s*\|"
+    )
 
 
 JOURNAL_HEAD_RE = re.compile(journal_head_pattern())
@@ -1899,20 +2375,65 @@ def journal_record(who: str, kind: str, body: str, stamp: str | None = None) -> 
     `mark`, `remark`) голову f-строкой не собирают — иначе каждый вносил бы свой вход для трубы. Второй и последний
     сборщик — `journal_commit_line` рядом: строку коммита `journal_sync`, у которой автор — факт истории."""
     import datetime
+
     stamp = stamp or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    fields = (("штамп", journal_line_text(stamp)), ("подписант", journal_line_text(who)),
-              ("вид", journal_line_text(kind)))
+    fields = (
+        (
+            tr(
+                "core.common.journal_record.1",
+                "штамп",
+            ),
+            journal_line_text(stamp),
+        ),
+        (
+            tr(
+                "core.common.journal_record.2",
+                "подписант",
+            ),
+            journal_line_text(who),
+        ),
+        (tr("core.common.journal_record.3", "вид"), journal_line_text(kind)),
+    )
     for name, value in fields:
         mark = next((m for m in JOURNAL_FIELD_MARKUP if m in value), None)
-        problem = ("пуст" if not value else "несёт трубу `|`" if mark == "|"
-                   else f"несёт разметку «{mark}», которую читатель журнала режет поперёк полей" if mark
-                   else "" if name != "штамп" or JOURNAL_STAMP_RE.fullmatch(value) else "не вида <дата> <время>")
+        problem = (
+            tr(
+                "core.common.journal_record.4",
+                "пуст",
+            )
+            if not value
+            else tr(
+                "core.common.journal_record.5",
+                "несёт трубу `|`",
+            )
+            if mark == "|"
+            else tr(
+                "core.common.journal_record.6",
+                "несёт разметку «{mark}», которую читатель журнала режет поперёк полей",
+                mark=mark,
+            )
+            if mark
+            else ""
+            if name != fields[0][0] or JOURNAL_STAMP_RE.fullmatch(value)
+            else tr(
+                "core.common.journal_record.8",
+                "не вида <дата> <время>",
+            )
+        )
         if problem:
             raise JournalLineRefused(
-                f"строка журнала не записана: поле головы «{name}» = «{value}» {problem} — поля головы не могут быть "
-                f"пустыми, нести трубу, обратную кавычку, маркер комментария <!-- --> или иной штамп, чем "
-                f"<дата> <время>; исправьте {name} (подписант — git user.name / .sdd/agent / --by) и повторите",
-                reason="bad_field", sample=value)
+                tr(
+                    "core.common.journal_record.9",
+                    "строка журнала не записана: поле головы «{name}» = «{value}» {problem} — поля головы не могут "
+                    "быть пустыми, нести трубу, обратную кавычку, маркер комментария <!-- --> или иной штамп, чем "
+                    "<дата> <время>; исправьте {name} (подписант — git user.name / .sdd/agent / --by) и повторите",
+                    name=name,
+                    value=value,
+                    problem=problem,
+                ),
+                reason="bad_field",
+                sample=value,
+            )
     return f"- {fields[0][1]} | {fields[1][1]} | {fields[2][1]} | {journal_line_text(body)}"
 
 
@@ -1936,9 +2457,18 @@ def journal_commit_line(stamp: str, author: str, sha: str, subject: str) -> str:
     а не история, поэтому ValueError."""
     sha7 = (sha or "")[:7]
     if not JOURNAL_STAMP_RE.fullmatch(stamp or "") or not re.fullmatch(r"[0-9a-f]{7}", sha7):
-        raise ValueError(f"строка коммита не собрана: штамп «{stamp}» или sha «{sha}» не того вида")
+        raise ValueError(
+            tr(
+                "core.common.journal_commit_line.1",
+                "строка коммита не собрана: штамп «{stamp}» или sha «{sha}» не того вида",
+                stamp=stamp,
+                sha=sha,
+            )
+        )
     topic = (subject or "").replace("|", "\\|")
     return f"- {stamp} | {journal_author_text(author)} | `{sha7}` | {topic}"
+
+
 # `mutations K/N` — такой же машинный факт приёмки, как прогон: K убито из N,
 # вердикт по числам и `accepted-by` живёт в `approve.evidence_problem`, здесь только разбор строки.
 # `review` — прогон чек-листа независимым ревьюером: здесь тоже только
@@ -1956,6 +2486,8 @@ def suite_set_text() -> str:
     Строится из `RUN_SUITES`, а не пишется рядом: литерал рядом с разбором отстал бы от него, и команда
     отказывала бы словами про набор, которого у разбора нет."""
     return "|".join(RUN_SUITES)
+
+
 EVIDENCE_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 # Коммит прогона — штамп `@<sha7>` ПОСЛЕДНИМ токеном строки.
 # Якорь на `@`: хеш в свободном хвосте («дерево main <sha>») полем не становится. Якорь на конец строки:
@@ -1968,9 +2500,14 @@ EVIDENCE_SHA_RE = re.compile(r"(?<![\w@])@(?P<sha>[0-9a-f]{7,40})(?=\s*$)")
 # заметка после него сделала бы штамп непрочитанным для проверки свежести — то есть сломала бы условия
 # `evidence:` у всех спек. Переносов может быть много, а исходное дерево одно: пометка не накапливается,
 # в ней всегда ПЕРВЫЙ sha.
-EVIDENCE_TRANSFER_RE = re.compile(r"\s*\(перенос с @(?P<sha>[0-9a-f]{7,40})\)")
+# Служебные поля читаются с конца, чтобы такой же пример в пояснении не стал отпечатком или переносом.
+_TRANSFER = r"\((?:перенос с|carried over from) @(?P<sha>[0-9a-f]{7,40})\)"
+_CODE_FP = r"(?:код|code):(?P<fp>[0-9a-f]{12})"
+_STAMP_END = r"(?:\s+@[0-9a-f]{7,40})?\s*$"
+EVIDENCE_TRANSFER_RE = re.compile(r"\s*" + _TRANSFER + r"(?=" + _STAMP_END + r")")
+EVIDENCE_CODE_RE = re.compile(r"(?<!\S)" + _CODE_FP + r"(?=(?:\s+" + _TRANSFER + r")?" + _STAMP_END + r")")
 # task evidence дописывает дату после пояснения, перед служебными полями.
-EVIDENCE_END_DATE_RE = re.compile(EVIDENCE_DATE_RE.pattern + r"(?:\s+код:[0-9a-f]{12})?\s*$")
+EVIDENCE_END_DATE_RE = re.compile(EVIDENCE_DATE_RE.pattern + r"(?:\s+" + _CODE_FP + r")?\s*$")
 
 
 class DocSource:
@@ -1996,7 +2533,7 @@ class DocSource:
 
     @property
     def label(self) -> str:
-        return "рабочее дерево"
+        return tr("core.common.label.1", "рабочее дерево")
 
 
 class RevisionSource(DocSource):
@@ -2009,6 +2546,7 @@ class RevisionSource(DocSource):
     def read(self, rel: str) -> str | None:
         if rel not in self._cache:
             from .gates import blob
+
             self._cache[rel] = blob(self.rev, rel) or None
         return self._cache[rel]
 
@@ -2041,17 +2579,24 @@ class RevisionSource(DocSource):
         пустой ответ означал бы, что проверка не нашла спек и след ресурсов пуст.
         Если ревизия доступна, а каталога `SDD/specs` в ней нет, пустой ответ корректен."""
         from . import hooks
+
         rel = rel_to_repo(SPECS_DIR)
         probe = hooks.git("rev-parse", "--verify", "--quiet", f"{self.rev}^{{commit}}", check=False).strip()
         if not probe:
-            raise hooks.GitError(f"ревизия '{self.rev}' недостижима: объекта нет в репозитории "
-                                 f"(shallow-клон? ветка не скачана? неверный ref?)")
+            raise hooks.GitError(
+                tr(
+                    "core.common.spec_dir_names.1",
+                    "ревизия '{rev}' недостижима: объекта нет в репозитории (shallow-клон? ветка не скачана? неверный "
+                    "ref?)",
+                    rev=self.rev,
+                )
+            )
         out = hooks.git("ls-tree", "-d", "--name-only", f"{self.rev}:{rel}", check=False)
         return [line.strip().rstrip("/").rsplit("/", 1)[-1] for line in out.splitlines() if line.strip()]
 
     @property
     def label(self) -> str:
-        return f"ревизия {self.rev[:8]}"
+        return tr("core.common.label.2", "ревизия {value1}", value1=self.rev[:8])
 
 
 WORKTREE = DocSource()
@@ -2120,7 +2665,7 @@ def journal_unquoted(text: str, *, inline_code: bool) -> str:
             if end < 0:
                 out.append("")
                 continue
-            block, line = "", line[end + 3:]          # хвост после закрытия — обычный текст строки
+            block, line = "", line[end + 3 :]  # хвост после закрытия — обычный текст строки
             head = line.lstrip()
         if head.startswith("```") and "```" not in head[3:]:
             block = "```"
@@ -2157,8 +2702,7 @@ def evidence_records(text: str) -> list[tuple[int, dict]]:
     своей строки), нумерация сохраняется, поэтому делить журнал вызывающему не нужно.
     """
     masked = quoted_mask(text).split("\n")
-    return [(i, rows[0]) for i, line in enumerate(masked)
-            if line and (rows := parse_evidence(line + "\n"))]
+    return [(i, rows[0]) for i, line in enumerate(masked) if line and (rows := parse_evidence(line + "\n"))]
 
 
 def parse_evidence(text: str) -> list[dict]:
@@ -2179,12 +2723,19 @@ def parse_evidence(text: str) -> list[dict]:
         if not run:
             continue
         sha = EVIDENCE_SHA_RE.search(body)
-        tail = body[run.end():sha.start() if sha else None].strip()
+        tail = body[run.end() : sha.start() if sha else None].strip()
         date = EVIDENCE_END_DATE_RE.search(EVIDENCE_TRANSFER_RE.sub("", tail)) or EVIDENCE_DATE_RE.match(tail)
-        out.append({"ts": f"{m.group('ts')} {m.group('time')}", "who": m.group("who").strip(),
-                    "suite": run.group("suite"), "result": run.group("result"),
-                    "date": date[1] if date else m.group("ts"),
-                    "sha": sha.group("sha") if sha else None, "detail": body})
+        out.append(
+            {
+                "ts": f"{m.group('ts')} {m.group('time')}",
+                "who": m.group("who").strip(),
+                "suite": run.group("suite"),
+                "result": run.group("result"),
+                "date": date[1] if date else m.group("ts"),
+                "sha": sha.group("sha") if sha else None,
+                "detail": body,
+            }
+        )
     return out
 
 
@@ -2194,8 +2745,9 @@ def evidence_lines(spec_dir: Path, src: DocSource | None = None) -> list[dict]:
     return parse_evidence(text) if text else []
 
 
-def latest_evidence(spec_dir: Path, suites: tuple[str, ...] = ("e2e", "ci-local"),
-                    src: DocSource | None = None) -> dict | None:
+def latest_evidence(
+    spec_dir: Path, suites: tuple[str, ...] = ("e2e", "ci-local"), src: DocSource | None = None
+) -> dict | None:
     """Позднейшая (по дате прогона, затем по ts строки) запись нужных suites — None, если записей нет."""
     rows = [e for e in evidence_lines(spec_dir, src) if e["suite"] in suites]
     # При равенстве до минуты верное состояние даёт последняя добавленная строка.
@@ -2216,8 +2768,7 @@ def spec_ref_regex() -> re.Pattern | None:
     ids = sorted(known_spec_ids(), key=len, reverse=True)
     if not ids:
         return None
-    return re.compile(r"(?<![A-Za-z0-9-])(" + "|".join(map(re.escape, ids))
-                      + r")(?![A-Za-z0-9-])")
+    return re.compile(r"(?<![A-Za-z0-9-])(" + "|".join(map(re.escape, ids)) + r")(?![A-Za-z0-9-])")
 
 
 # ------------------------------------------------------------------ задачи
@@ -2266,10 +2817,10 @@ def parse_dod(spec_dir: Path, src: DocSource | None = None) -> list[dict]:
     if raw is None:
         return []
     text = norm(raw)
-    span = dod_span(text)                              # границы секции — тем же ответчиком, что у хеша гейта
+    span = dod_span(text)  # границы секции — тем же ответчиком, что у хеша гейта
     if not span:
         return []
-    body = text[span[0]:span[1]]
+    body = text[span[0] : span[1]]
     out: list[dict] = []
     for m in DOD_ITEM_RE.finditer(body):
         item, cond = m.group("text"), None
@@ -2302,20 +2853,20 @@ def dod_orphan_conditions(spec_dir: Path, src: DocSource | None = None) -> list[
     а хвостовой комментарий quick-шаблона (слово `check:` в обратных кавычках), который уезжает в
     каждую новую спеку, не даёт находки из-за литерального предиката."""
     raw = (src or WORKTREE).read(rel_to_repo(main_doc(spec_dir)))
-    if raw is None:                      # спека без главного документа: правило не применяется
+    if raw is None:  # спека без главного документа: правило не применяется
         return []
     text = norm(raw)
     span = dod_span(text)
-    if not span:                         # нет секции DONE — нет и пунктов, чьё продолжение читать
+    if not span:  # нет секции DONE — нет и пунктов, чьё продолжение читать
         return []
-    body = text[span[0]:span[1]]
+    body = text[span[0] : span[1]]
     items = [(m.start(), m.end()) for m in DOD_ITEM_RE.finditer(body)]
     out: list[dict] = []
     for i, (_, first_line_end) in enumerate(items):
         stop = items[i + 1][0] if i + 1 < len(items) else len(body)
-        at = span[0] + first_line_end    # конец ПЕРВОЙ строки пункта в тексте документа
+        at = span[0] + first_line_end  # конец ПЕРВОЙ строки пункта в тексте документа
         first = text.count("\n", 0, at) + 1
-        for k, line in enumerate(text[at:span[0] + stop].split("\n")[1:], 1):
+        for k, line in enumerate(text[at : span[0] + stop].split("\n")[1:], 1):
             if DOD_CHECK_LITERAL in line:
                 out.append({"line": first + k, "text": line.strip()})
     return out
@@ -2335,10 +2886,19 @@ def unparsed_tasks(spec_dir: Path) -> list[dict]:
         m = TASK_RE.match(line)
         if not m:
             continue
-        found = unfilled_findings(line)   # тот же ответчик, что у гейта: пример `{{slug}}` в коде — не находка
+        found = unfilled_findings(line)  # тот же ответчик, что у гейта: пример `{{slug}}` в коде — не находка
         if found:
-            out.append({"id": m.group("id"), "line": n,
-                        "reason": f"не заполнено: {', '.join(dict.fromkeys(found))} — строка не разбирается как задача"})
+            out.append(
+                {
+                    "id": m.group("id"),
+                    "line": n,
+                    "reason": tr(
+                        "core.common.unparsed_tasks.1",
+                        "не заполнено: {value1} — строка не разбирается как задача",
+                        value1=", ".join(dict.fromkeys(found)),
+                    ),
+                }
+            )
     return out
 
 
@@ -2355,17 +2915,23 @@ def _task_markup_errors(links: list[list[str]], deps: list[str], resources: list
     """Проверяем исходные маркеры до отбора первой группы и фильтрации элементов."""
     problems = []
     if not deps:
-        problems.append("нет deps, укажите (deps: —) или список зависимостей")
+        problems.append(tr("core.common._task_markup_errors.1", "нет deps, укажите (deps: —) или список зависимостей"))
     for name, groups in (("deps", deps), ("resources", resources), ("→", links)):
         if len(groups) > 1:
-            problems.append(f"повтор маркера {name}")
+            problems.append(tr("core.common._task_markup_errors.2", "повтор маркера {name}", name=name))
     for group in deps:
         if not re.fullmatch(r"\s*(?:—|T-\d+(?:\s*,\s*T-\d+)*)\s*", group):
-            problems.append(f"неверное значение deps '{group}', ожидается — или список номеров задач через запятую")
+            problems.append(
+                tr(
+                    "core.common._task_markup_errors.3",
+                    "неверное значение deps '{group}', ожидается — или список номеров задач через запятую",
+                    group=group,
+                )
+            )
     for group in links:
         for ref in group:
             if not REQ_ROW_RE.fullmatch(ref):
-                problems.append(f"неверный ID требования {ref}")
+                problems.append(tr("core.common._task_markup_errors.4", "неверный ID требования {ref}", ref=ref))
     return problems
 
 
@@ -2379,7 +2945,7 @@ def parse_tasks_text(text: str, *, findings: list[tuple[int, str]] | None = None
     tasks = []
     for n, line in enumerate(norm(text).split("\n"), 1):
         m = TASK_RE.match(line)
-        if not m or is_unfilled(line):   # один ответчик на «плейсхолдер?» — см. unfilled_findings
+        if not m or is_unfilled(line):  # один ответчик на «плейсхолдер?» — см. unfilled_findings
             continue
         rest = m.group("rest")
         links = [[r.strip() for r in group.split(",")] for group in TASK_REQ_RE.findall(rest)]
@@ -2388,15 +2954,26 @@ def parse_tasks_text(text: str, *, findings: list[tuple[int, str]] | None = None
             for reason in _task_markup_errors(links, dm, rsm):
                 findings.append((n, f"{m['id']} — {reason}"))
         reqs = [ref for ref in links[0] if REQ_ROW_RE.fullmatch(ref)] if links else []
-        deps = ([d.strip() for d in dm[0].replace("—", "").split(",")
-                 if d.strip() and re.fullmatch(r"T-\d+", d.strip())] if dm else [])
+        deps = (
+            [d.strip() for d in dm[0].replace("—", "").split(",") if d.strip() and re.fullmatch(r"T-\d+", d.strip())]
+            if dm
+            else []
+        )
         resources = [r.strip() for r in rsm[0].split(",") if r.strip()] if rsm else []
         text = TASK_RES_RE.sub("", TASK_DEPS_RE.sub("", TASK_REQ_RE.sub("", rest)))
         text = re.sub(r"\s*\[P\]\s*$", "", text).strip(" —-")
-        tasks.append({"id": m.group("id"), "done": m.group("done").lower() == "x",
-                      "priority": m.group("prio") or "", "text": text.strip(),
-                      "reqs": reqs, "deps": deps, "resources": resources,
-                      "parallel": "[P]" in rest})
+        tasks.append(
+            {
+                "id": m.group("id"),
+                "done": m.group("done").lower() == "x",
+                "priority": m.group("prio") or "",
+                "text": text.strip(),
+                "reqs": reqs,
+                "deps": deps,
+                "resources": resources,
+                "parallel": "[P]" in rest,
+            }
+        )
     return tasks
 
 
@@ -2411,13 +2988,21 @@ _TABLE_SPLIT_RE = re.compile(r"(?<!\\)\|")
 
 class TableProblem(NamedTuple):
     """Строка таблицы, которую читать нельзя: число ячеек не равно шапке. Печатается с файлом и строкой."""
+
     path: str
     line: int
     cells: int
     header: int
 
     def __str__(self) -> str:
-        return f"{self.path or '<text>'}:{self.line}: ячеек {self.cells}, в шапке {self.header} — строка не прочитана"
+        return tr(
+            "core.common.__str__.1",
+            "{value1}:{line}: ячеек {cells}, в шапке {header} — строка не прочитана",
+            value1=self.path or "<text>",
+            line=self.line,
+            cells=self.cells,
+            header=self.header,
+        )
 
 
 def table_cells(line: str) -> list[str] | None:
@@ -2488,13 +3073,20 @@ CORE_STATUS_WORDS = ("active", "open", "deprecated")
 class CoreStatusProblem(NamedTuple):
     """Ячейка «Статус» ядра со словом вне `CORE_STATUS_WORDS`. Печатается с файлом, строкой и значением: слово
     вне словаря молча становилось бы `active`, и закрытый вопрос выглядел бы открытым обязательством."""
+
     path: str
     line: int
     value: str
 
     def __str__(self) -> str:
-        return (f"{self.path or '<text>'}:{self.line}: статус '{self.value}' не из словаря "
-                f"({', '.join(CORE_STATUS_WORDS)})")
+        return tr(
+            "core.common.__str__.2",
+            "{value1}:{line}: статус '{value}' не из словаря ({value4})",
+            value1=self.path or "<text>",
+            line=self.line,
+            value=self.value,
+            value4=", ".join(CORE_STATUS_WORDS),
+        )
 
 
 def core_status_cell(cell: str) -> str:
@@ -2542,11 +3134,11 @@ def read_core_status() -> tuple[dict, list[TableProblem | CoreStatusProblem]]:
     label = _doc_label(PRD_CORE)
     rows, problems = table_rows(text, label)
     refused = {p.line for p in problems}
-    own: dict[str, tuple[bool, str]] = {}      # ID → (строка из таблицы с колонкой «Статус», статус)
-    mentioned: dict[str, str] = {}             # ID → статус первого упоминания (фолбэк и порядок ключей)
+    own: dict[str, tuple[bool, str]] = {}  # ID → (строка из таблицы с колонкой «Статус», статус)
+    mentioned: dict[str, str] = {}  # ID → статус первого упоминания (фолбэк и порядок ключей)
     for row in rows:
         cells, names = row["cells"], [_cell_text(c) for c in row["header"]]
-        status_col = names.index("Статус") if "Статус" in names else None
+        status_col = next((i for i, name in enumerate(names) if name in ("Статус", "Status")), None)
         head = _cell_text(cells[0])
         if CORE_ID_IN_TEXT_RE.fullmatch(head):
             by_cell = status_col is not None
@@ -2560,7 +3152,7 @@ def read_core_status() -> tuple[dict, list[TableProblem | CoreStatusProblem]]:
             if head not in own or (entry[0] and not own[head][0]):
                 own[head] = entry
     for n, line in enumerate(text.split("\n"), 1):
-        if n in refused:                       # непрочитанная строка не упоминание: её текста читатель не видел
+        if n in refused:  # непрочитанная строка не упоминание: её текста читатель не видел
             continue
         for i in CORE_ID_IN_TEXT_RE.findall(line):
             mentioned.setdefault(i, "deprecated" if "deprecated" in line.lower() else "active")
@@ -2568,6 +3160,7 @@ def read_core_status() -> tuple[dict, list[TableProblem | CoreStatusProblem]]:
 
 
 # --------------------------------------------------------------- профили
+
 
 def profile_path(spec_class: str) -> Path:
     return PROFILES_DIR / f"{spec_class}.md"
@@ -2593,6 +3186,7 @@ def profile_for_type(spec_type: str) -> dict:
 
 
 # --------------------------------------------------------------- ресурсы
+
 
 def is_resource_id(token: str) -> bool:
     return bool(RESOURCE_RE.match(token))
@@ -2655,16 +3249,35 @@ def project_documents() -> list[dict]:
     agents = ROOT / "AGENTS.md"
     registry = registry_doc()
     return [
-        {"path": PRD_CORE, "target": "prd", "record": APPROVALS_DIR / "prd.md", "gate": "prd",
-         "owner_doc": PRD_CORE},
-        {"path": architecture, "target": "gate1", "record": APPROVALS_DIR / "project.md", "gate": "gate1",
-         "owner_doc": architecture},
-        {"path": constitution, "target": "gate1", "record": APPROVALS_DIR / "project.md", "gate": "gate1",
-         "owner_doc": constitution},
-        {"path": registry, "target": "registry", "record": APPROVALS_DIR / "registry.md", "gate": "registry",
-         "owner_doc": registry},
-        {"path": agents, "target": "agents", "record": APPROVALS_DIR / "agents.md", "gate": "agents",
-         "owner_doc": agents},
+        {"path": PRD_CORE, "target": "prd", "record": APPROVALS_DIR / "prd.md", "gate": "prd", "owner_doc": PRD_CORE},
+        {
+            "path": architecture,
+            "target": "gate1",
+            "record": APPROVALS_DIR / "project.md",
+            "gate": "gate1",
+            "owner_doc": architecture,
+        },
+        {
+            "path": constitution,
+            "target": "gate1",
+            "record": APPROVALS_DIR / "project.md",
+            "gate": "gate1",
+            "owner_doc": constitution,
+        },
+        {
+            "path": registry,
+            "target": "registry",
+            "record": APPROVALS_DIR / "registry.md",
+            "gate": "registry",
+            "owner_doc": registry,
+        },
+        {
+            "path": agents,
+            "target": "agents",
+            "record": APPROVALS_DIR / "agents.md",
+            "gate": "agents",
+            "owner_doc": agents,
+        },
     ]
 
 
@@ -2702,27 +3315,47 @@ def read_registry(text: str, path: str = "") -> tuple[dict, list[TableProblem]]:
         cells = row["cells"]
         if len(cells) < 2 or is_unfilled(row["raw"]) or not is_resource_id(cells[0]):
             continue
-        cols = _resource_columns(row["header"]) or default   # шапка ЭТОЙ таблицы; не-реестровая — умолчания
+        cols = _resource_columns(row["header"]) or default  # шапка ЭТОЙ таблицы; не-реестровая — умолчания
 
         def cell(key, cols=cols, cells=cells):
             i = cols.get(key, default.get(key))
             return cells[i].strip() if i is not None and i < len(cells) else ""
 
-        deps = [d.strip() for d in cell("depends_on").replace("—", " ").split(",")
-                if d.strip() and is_resource_id(d.strip())]
-        result[cells[0]] = {"kind": cells[0].split(":")[0], "name": cell("name"),
-                            "responsibility": cell("responsibility"), "depends_on": deps,
-                            "owner": cell("owner"), "status": cell("status") or "active"}
+        deps = [
+            d.strip()
+            for d in cell("depends_on").replace("—", " ").split(",")
+            if d.strip() and is_resource_id(d.strip())
+        ]
+        result[cells[0]] = {
+            "kind": cells[0].split(":")[0],
+            "name": cell("name"),
+            "responsibility": cell("responsibility"),
+            "depends_on": deps,
+            "owner": cell("owner"),
+            "status": cell("status") or "active",
+        }
     return result, problems
 
 
 # ---------------------------------------------------------------- индексы
 
-SPECS_INDEX_HEADER = (
-    "# Specs Index\n\n> ГЕНЕРИРУЕТСЯ: `sdd validate --fix`. Руками не редактировать.\n\n"
-    "| ID | Seq | Type | Class | Status | Owner | Origin | Resources |\n"
-    "|----|-----|------|-------|--------|-------|--------|-----------|\n")
-SPECS_INDEX_EMPTY_HINT = "\n_Спеков пока нет. Создайте первую: `sdd new feat <slug> --owner <имя>`_\n"
+
+def specs_index_header() -> str:
+    return doc_text(
+        "core.common.module.5",
+        "# Specs Index\n"
+        "\n"
+        "> ГЕНЕРИРУЕТСЯ: `sdd validate --fix`. Руками не редактировать.\n"
+        "\n"
+        "| ID | Seq | Type | Class | Status | Owner | Origin | Resources |\n"
+        "|----|-----|------|-------|--------|-------|--------|-----------|\n",
+    )
+
+
+def specs_index_empty_hint() -> str:
+    return doc_text(
+        "core.common.module.6", "\n_Спеков пока нет. Создайте первую: `sdd new feat <slug> --owner <имя>`_\n"
+    )
 
 
 def generate_specs_index() -> str:
@@ -2730,18 +3363,38 @@ def generate_specs_index() -> str:
     for d in spec_dirs():
         info = parse_spec_id(d.name) or {"type": "?", "class": "?"}
         fm = file_front_matter(main_doc(d)) or {}
-        rows.append("| {id} | {seq} | {t} | {c} | {s} | {o} | {org} | {res} |".format(
-            id=d.name, seq=fm.get("seq") or "—", t=fm.get("type", info["type"]),
-            c=info["class"], s=fm.get("status", "?"), o=fm.get("owner", "?"),
-            org=fm.get("origin", "?") or "—", res=", ".join(spec_resources(d)) or "—"))
-    return SPECS_INDEX_HEADER + ("\n".join(rows) + "\n" if rows else SPECS_INDEX_EMPTY_HINT)
+        rows.append(
+            "| {id} | {seq} | {t} | {c} | {s} | {o} | {org} | {res} |".format(
+                id=d.name,
+                seq=fm.get("seq") or "—",
+                t=fm.get("type", info["type"]),
+                c=info["class"],
+                s=fm.get("status", "?"),
+                o=fm.get("owner", "?"),
+                org=fm.get("origin", "?") or "—",
+                res=", ".join(spec_resources(d)) or "—",
+            )
+        )
+    return specs_index_header() + ("\n".join(rows) + "\n" if rows else specs_index_empty_hint())
 
 
-ADR_INDEX_HEADER = (
-    "# ADR Index\n\n> ГЕНЕРИРУЕТСЯ: `sdd validate --fix`. Руками не редактировать.\n\n"
-    "| ADR | Title | Status |\n|-----|-------|--------|\n")
-ADR_INDEX_EMPTY_HINT = ("\n_ADR пока нет. Создаются агентом из `adr/TEMPLATE.md` "
-                        "при значимых архитектурных решениях._\n")
+def adr_index_header() -> str:
+    return doc_text(
+        "core.common.module.7",
+        "# ADR Index\n"
+        "\n"
+        "> ГЕНЕРИРУЕТСЯ: `sdd validate --fix`. Руками не редактировать.\n"
+        "\n"
+        "| ADR | Title | Status |\n"
+        "|-----|-------|--------|\n",
+    )
+
+
+def adr_index_empty_hint() -> str:
+    return doc_text(
+        "core.common.module.8",
+        "\n_ADR пока нет. Создаются агентом из `adr/TEMPLATE.md` при значимых архитектурных решениях._\n",
+    )
 
 
 def adr_files():
@@ -2762,7 +3415,7 @@ def generate_adr_index() -> str:
         title = next((ln[2:].strip() for ln in text.split("\n") if ln.startswith("# ")), p.stem)
         m = re.search(r"\*\*Status:\*\*\s*([A-Za-z]+)", text)
         rows.append(f"| {p.name} | {title} | {m.group(1) if m else '?'} |")
-    return ADR_INDEX_HEADER + ("\n".join(rows) + "\n" if rows else ADR_INDEX_EMPTY_HINT)
+    return adr_index_header() + ("\n".join(rows) + "\n" if rows else adr_index_empty_hint())
 
 
 def specs_index() -> Path:
@@ -2812,9 +3465,17 @@ def fingerprint(root: Path = ROOT) -> str:
         if not base.exists():
             continue
         for p in sorted(base.rglob("*.md"), key=lambda q: q.relative_to(root).parts):
-            if ("templates" in p.parts or "prompts" in p.parts or "personal" in p.parts
-                    or p.name == "journal.md"):
+            if "templates" in p.parts or "prompts" in p.parts or "personal" in p.parts or p.name == "journal.md":
                 continue
             h.update(p.relative_to(root).as_posix().encode("utf-8"))
             h.update(hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).digest())
     return h.hexdigest()
+
+
+# Неизменные русские значения для старых вызовов и зеркала шаблона.
+with using(Languages("ru", "ru")):
+    GRAPH_HINT = graph_hint()
+    SPECS_INDEX_HEADER = specs_index_header()
+    SPECS_INDEX_EMPTY_HINT = specs_index_empty_hint()
+    ADR_INDEX_HEADER = adr_index_header()
+    ADR_INDEX_EMPTY_HINT = adr_index_empty_hint()

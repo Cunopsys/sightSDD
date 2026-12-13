@@ -1,5 +1,7 @@
 # SDD — Spec-Driven Development
 
+[README проекта](../README.md) · In the source distribution, open this link for the English workflow guide.
+
 > Гейты — записи одобрения в `approvals/` или гейт-коммит в режиме `mr`, проверки — `sdd validate`,
 > хуки `githooks/` (validate + целостность графа), знания — граф (`sdd graph`), координация — `sdd coord`.
 > Все команды — CLI `sdd` (пакет `sddcp/`, см. корневой README).

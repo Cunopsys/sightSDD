@@ -1,0 +1,22 @@
+# Use LF in the repository and worktree.
+# sdd approve hashes normalized content, so CRLF does not break gates.
+# Consistent LF avoids spurious diffs across machines.
+* text=auto eol=lf
+*.sh text eol=lf
+
+# Windows scripts require CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Merge append-only journal.md entries from all holders.
+# Keep tasks.md untouched on task branches. The integrator marks [x] on main with sdd task done.
+SDD/specs/**/journal.md merge=union
+
+# Merge independent resource registry rows from both branches.
+# sdd validate catches duplicate kind:name entries and front matter keys.
+SDD/specs/resources.md merge=union
+
+# Keep our version of generated indexes during merge, then rebuild with sdd validate --fix.
+# Configure the driver once with git config merge.ours.driver true
+SDD/specs/INDEX.md merge=ours
+SDD/adr/INDEX.md merge=ours

@@ -5,6 +5,8 @@
 # Проверяется remote ref `refs/heads/<ветка>` против `refs/remotes/$1/HEAD` (иначе `main`, `master`). Проходят: удаление,
 # теги и прочие ref не из refs/heads/, push в default-ветку, ветка впереди, push по URL и remote без ссылки default.
 # Сбой git в хуке push не запирает — строка в stderr. Обход — git push --no-verify. Без вызова sdd: только git и sh.
+hook_language=ru
+if [ -r "${0%/*}/language.sh" ]; then . "${0%/*}/language.sh"; fi
 remote="$1"
 default_ref=$(git symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null)
 if [ -z "$default_ref" ]; then
@@ -32,16 +34,28 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   branches=$((branches + 1))
   [ "$branch" = "$default_name" ] && continue
   if ! ahead=$(git rev-list --count "$default_ref..$local_sha" 2>&1); then
-    echo "pre-push: проверка не выполнена ($ahead)" >&2
+    if [ "$hook_language" = en ]; then
+      echo "pre-push: check failed ($ahead)" >&2
+    else
+      echo "pre-push: проверка не выполнена ($ahead)" >&2
+    fi
     continue
   fi
   if [ "$ahead" = 0 ]; then
-    echo "pre-push: ветка $branch не опережает $remote/$default_name — нечего отправлять: закоммитьте до push (push с -o merge_request.create открыл бы пустой MR); обход — git push --no-verify" >&2
+    if [ "$hook_language" = en ]; then
+      echo "pre-push: $branch is not ahead of $remote/$default_name — nothing to push. Commit first (push -o merge_request.create would open an empty MR). To bypass, use git push --no-verify" >&2
+    else
+      echo "pre-push: ветка $branch не опережает $remote/$default_name — нечего отправлять: закоммитьте до push (push с -o merge_request.create открыл бы пустой MR); обход — git push --no-verify" >&2
+    fi
     status=1
   fi
 done
 # один push несёт несколько веток: git отклоняет его целиком, а не отказавшую ветку
 if [ "$status" != 0 ] && [ "$branches" -gt 1 ]; then
-  echo "pre-push: push отклонён целиком — остальные ветки этого push не отправлены (отправьте их отдельно или git push --no-verify)" >&2
+  if [ "$hook_language" = en ]; then
+    echo "pre-push: the entire push was rejected. Other branches were not sent. Push them separately or use git push --no-verify" >&2
+  else
+    echo "pre-push: push отклонён целиком — остальные ветки этого push не отправлены (отправьте их отдельно или git push --no-verify)" >&2
+  fi
 fi
 exit $status

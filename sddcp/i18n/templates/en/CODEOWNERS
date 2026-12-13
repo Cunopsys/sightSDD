@@ -1,0 +1,26 @@
+# CODEOWNERS lists who approves MRs for gated documents in sdd.toml [gates] mode = "mr".
+# Replace the placeholder accounts below with the GitLab usernames of the product owner and technical lead.
+# GitLab Free uses this file to document reviewers. It does not enforce code owner approval.
+# The sdd-gates job provides the server-side check.
+# To require code owner approval in GitLab Premium or Ultimate, open Settings → Repository → Protected branches →
+# Code owner approval required. On GitLab Free, sdd-gates enforces the status rule
+# (sdd gates check). Someone other than the author sets approved/done in a separate commit without agent trailers.
+# The integrator marks tasks in tasks.md. The author records verification results in journal.md.
+
+# Product owner reviews the core PRD and charters.
+SDD/prd/ @root
+
+# Technical lead reviews gated specification and project documents.
+SDD/specs/**/requirements.md @root
+SDD/specs/**/plan.md @root
+SDD/specs/**/spec.md @root
+SDD/specs/constitution.md @root
+SDD/specs/architecture.md @root
+SDD/specs/definition-of-done.md @root
+SDD/adr/ @root
+SDD/profiles/ @root
+
+# Review changes to the process itself carefully.
+SDD/AGENTS.md @root
+CODEOWNERS @root
+.gitlab-ci.yml @root
