@@ -1,0 +1,46 @@
+# Инфраструктура командного контура: граф знаний + координационное хранилище.
+# Оба сервиса — localhost-only; на общем сервере — reverse-proxy/VPN и пароли.
+#
+#   docker compose up -d
+#   sdd coord init && sdd test conformance   # схема + контракт на живой БД
+#   sdd graph enable && sdd graph ingest      # граф из файлов SDD; пишет только копия с включённой записью
+#
+# В .env меняют порты хоста (COORD_PORT, GRAPH_PORT, GRAPH_UI_PORT). Внутренние порты контейнеров фиксированы.
+# В sdd.toml согласуйте порт в [coord] dsn с COORD_PORT, а [graph] port с GRAPH_PORT.
+# Для созданного проекта это делает повторный sdd init. Перед перезаписью файлов
+# прочитайте раздел «Порт на хосте занят?» в README.md проекта.
+services:
+  falkordb:
+    # Версию пинить: 4.20.x — переписывание C→Rust, регрессии между патчами.
+    image: falkordb/falkordb:v4.20.4
+    container_name: sightsdd-graph-db
+    ports:
+      - "127.0.0.1:${GRAPH_PORT:-6379}:6379"
+      - "127.0.0.1:${GRAPH_UI_PORT:-3000}:3000"   # FalkorDB Browser
+    volumes:
+      - falkor-data:/var/lib/falkordb/data
+    restart: unless-stopped
+
+  coord-db:
+    # Координационное состояние (claims, leases, seq, события) — транзакционное.
+    # Граф сюда НЕ переезжает: он производный и живёт в FalkorDB.
+    image: postgres:18-alpine
+    container_name: sightsdd-coord-db
+    environment:
+      POSTGRES_USER: sdd
+      POSTGRES_PASSWORD: ${COORD_PASSWORD:-sdd}
+      POSTGRES_DB: sdd_coord
+    ports:
+      - "127.0.0.1:${COORD_PORT:-5432}:5432"
+    volumes:
+      - coord-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sdd -d sdd_coord"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  falkor-data:
+  coord-data:

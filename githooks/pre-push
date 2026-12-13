@@ -1,0 +1,47 @@
+#!/bin/sh
+# pre-push: push ветки, которая не опережает default-ветку удалённого, отказывается — нечего
+# отправлять, а `git push -o merge_request.create` открыл бы пустой MR, который GitLab делает Draft.
+# git передаёт $1 — имя remote (или URL), на stdin — строки «<local ref> <local sha> <remote ref> <remote sha>».
+# Проверяется remote ref `refs/heads/<ветка>` против `refs/remotes/$1/HEAD` (иначе `main`, `master`). Проходят: удаление,
+# теги и прочие ref не из refs/heads/, push в default-ветку, ветка впереди, push по URL и remote без ссылки default.
+# Сбой git в хуке push не запирает — строка в stderr. Обход — git push --no-verify. Без вызова sdd: только git и sh.
+remote="$1"
+default_ref=$(git symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null)
+if [ -z "$default_ref" ]; then
+  for name in main master; do
+    if git show-ref --verify --quiet "refs/remotes/$remote/$name" 2>/dev/null; then
+      default_ref="refs/remotes/$remote/$name"
+      break
+    fi
+  done
+fi
+[ -n "$default_ref" ] || exit 0          # push по URL или удалённый без ссылки default — сверять не с чем
+default_name=${default_ref#"refs/remotes/$remote/"}
+status=0
+branches=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/*) ;;
+    *) continue ;;                        # теги и прочие ref
+  esac
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) continue ;;                        # нулевой sha — удаление ветки
+  esac
+  branch=${remote_ref#refs/heads/}
+  branches=$((branches + 1))
+  [ "$branch" = "$default_name" ] && continue
+  if ! ahead=$(git rev-list --count "$default_ref..$local_sha" 2>&1); then
+    echo "pre-push: проверка не выполнена ($ahead)" >&2
+    continue
+  fi
+  if [ "$ahead" = 0 ]; then
+    echo "pre-push: ветка $branch не опережает $remote/$default_name — нечего отправлять: закоммитьте до push (push с -o merge_request.create открыл бы пустой MR); обход — git push --no-verify" >&2
+    status=1
+  fi
+done
+# один push несёт несколько веток: git отклоняет его целиком, а не отказавшую ветку
+if [ "$status" != 0 ] && [ "$branches" -gt 1 ]; then
+  echo "pre-push: push отклонён целиком — остальные ветки этого push не отправлены (отправьте их отдельно или git push --no-verify)" >&2
+fi
+exit $status

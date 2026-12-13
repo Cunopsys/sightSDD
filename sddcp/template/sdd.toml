@@ -1,0 +1,45 @@
+# Конфигурация проекта для CLI `sdd`. Секреты — только из окружения (SDD_COORD_DSN и т.п.).
+[project]
+name = "{{PROJECT}}"       # namespace: имя графа и проект координации
+
+[gates]
+mode = "approvals"         # approvals — записи `sdd approve` в SDD/approvals/; mr — гейт = смерженный MR (CODEOWNERS), approvals/ не ведётся
+# Проект, перешедший с approvals на mr, объявляет границу: гейты до неё держали записи approvals/, и их приёмку
+# задним числом не перепроверяют. Значение — полный sha последнего коммита до перехода (`sdd validate` подскажет).
+# legacy_until = "<полный sha последнего коммита до перехода на mr>"
+
+[graph]
+host = "127.0.0.1"         # не localhost: IPv6 ::1 медленнее
+port = 6379                # ЛОКАЛЬНЫЙ стенд из docker-compose.yml этого же проекта
+# Граф пишет только копия, где запись включена: sdd graph enable (метка .sdd/graph-enabled, вне git).
+# Строки `password` здесь НЕТ намеренно: стенд из docker-compose.yml пароля не спрашивает, и ссылка на
+# переменную оставила бы граф «не настроен» до того, как её зададут.
+# Общий сервер команды — альтернатива: три строки ниже вместо host и port выше (хост условный, порт
+# стандартный), пароль — переменной FALKOR_PASSWORD в окружении.
+# host = "team-server.example"
+# port = 6379
+# password = "${FALKOR_PASSWORD}"
+
+[coord]
+dsn = "postgresql://sdd:${COORD_PASSWORD}@127.0.0.1:5432/sdd_coord"   # стенд из docker-compose.yml; пароль — ссылкой
+# COORD_PASSWORD приходит из `.env`, который `sdd init` кладёт рядом (значение то же, что умолчание compose).
+# Нет переменной — координация «не настроена», а не «другой контур»: молчаливая подмена хуже отказа.
+# Общий сервер команды — альтернатива: раскомментируйте строку ниже вместо активной (хост условный, порт стандартный).
+# dsn = "postgresql://sdd:${COORD_PASSWORD}@team-server.example:5432/sdd_coord"
+lease_ttl = 900
+
+[stand]                    # порты хоста ЛОКАЛЬНОГО стенда этого проекта (docker-compose.yml); числа пишет sdd init
+coord_port = 5432          # = COORD_PORT в .env и порт [coord] dsn
+graph_port = 6379          # = GRAPH_PORT в .env и [graph] port
+graph_ui_port = 3000       # = GRAPH_UI_PORT в .env (FalkorDB Browser)
+
+[hooks]
+exempt_prefixes = ["sddcp/"]   # вендоренный инструмент — не код проекта; commit-msg не требует spec:
+require_lease = true           # коммит кода обязан нести трейлер `Lease: <uuid>` (commit-msg и commit-range в CI);
+                               # «код» = путь вне SDD/, корневых конфигов и exempt_prefixes (tests/, githooks/ и docs/ проекта — код); шаг вне задачи — `spec: none`; ослабить: false
+# свои каталоги документов процесса (не код, без spec:/Lease:) — ключом doc_prefixes = ["SDD/", "docs/"] в [hooks]; без ключа — только SDD/
+
+# [platform]                   # пин ревизии платформы — нужен, когда проект исполняет ВНЕШНИЙ sdd
+# rev = "<sha>"                # (editable-установка чекаута платформы, а не вендоренный sddcp/): sdd и хуки предупреждают
+# enforce = false              # о расхождении ревизии с пином и об отставании чекаута; true — pre-commit и commit-msg отказывают.
+#                              # Записать текущую ревизию: sdd version --pin; показать всё: sdd version

@@ -1,0 +1,8 @@
+# Пины зависимостей для CI и воспроизводимых установок: pip install --constraint constraints.txt ".[all]"
+# Формат constraints: только имя==версия, БЕЗ extras (pip: «Constraints cannot have extras») — extras задаёт pyproject.
+# Обновлять осознанно (спека класса infra): после смены пина прогоните `sdd test conformance`,
+# а в репозитории платформы — ещё `sdd test e2e` и `sdd test ci-local`.
+psycopg==3.3.4
+psycopg-binary==3.3.4
+falkordb==1.7.1
+mcp==2.0.0

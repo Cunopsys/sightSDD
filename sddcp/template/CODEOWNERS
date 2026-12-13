@@ -1,0 +1,26 @@
+# CODEOWNERS — кто обязан аппрувнуть MR в гейтовые документы (режим sdd.toml [gates] mode = "mr").
+# Логины — аккаунты вашего GitLab: замените @root ниже на логины владельца продукта и техлида.
+# Free tier: code owner approval сервером НЕ enforce'ится — файл документирует, кто ревьюер, а единственная серверная
+# защита остаётся джобом sdd-gates.
+# Code owner approval — GitLab Premium/Ultimate (Settings → Repository → Protected branches →
+# Code owner approval required). На Free tier единственная серверная защита — джоб sdd-gates
+# (`sdd gates check`): статус approved/done ставит не-автор отдельным коммитом без агентских трейлеров.
+# Интегратор отмечает задачи в tasks.md, автор записывает результаты проверок в journal.md.
+
+# PRD-ядро и чартеры — владелец продукта
+SDD/prd/ @root
+
+# Гейтовые документы спек и проекта — техлид
+SDD/specs/**/requirements.md @root
+SDD/specs/**/plan.md @root
+SDD/specs/**/spec.md @root
+SDD/specs/constitution.md @root
+SDD/specs/architecture.md @root
+SDD/specs/definition-of-done.md @root
+SDD/adr/ @root
+SDD/profiles/ @root
+
+# Сам процесс — менять только осознанно
+SDD/AGENTS.md @root
+CODEOWNERS @root
+.gitlab-ci.yml @root

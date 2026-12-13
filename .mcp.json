@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "sdd-graph": {
+      "command": "python",
+      "args": ["-m", "sddcp", "mcp", "graph"],
+      "env": { "SDD_AGENT": "claude-code" }
+    },
+    "sdd-coord": {
+      "command": "python",
+      "args": ["-m", "sddcp", "mcp", "coord"],
+      "env": { "SDD_AGENT": "claude-code" }
+    }
+  }
+}

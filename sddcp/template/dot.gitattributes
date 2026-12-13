@@ -1,0 +1,22 @@
+# Единые переводы строк: LF в репозитории и в рабочей копии.
+# sdd approve хеширует нормализованное содержимое, поэтому CRLF гейты
+# не ломает — но одинаковый LF избавляет от ложных диффов между машинами.
+* text=auto eol=lf
+*.sh text eol=lf
+
+# Windows-скрипты обязаны быть CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# journal.md — append-only строки от всех holder'ов: объединение;
+# tasks.md в ветках не правится — [x] ставит интегратор на main (sdd task done)
+SDD/specs/**/journal.md merge=union
+
+# Реестр ресурсов: независимые строки двух веток сливаются построчно;
+# дубли kind:name и дублирующиеся ключи front matter ловит sdd validate
+SDD/specs/resources.md merge=union
+
+# Индексы регенерируются (`sdd validate --fix`): при merge берём свою версию и перегенерируем.
+# Требует один раз: git config merge.ours.driver true
+SDD/specs/INDEX.md merge=ours
+SDD/adr/INDEX.md merge=ours

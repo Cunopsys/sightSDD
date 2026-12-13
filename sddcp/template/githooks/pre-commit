@@ -1,0 +1,17 @@
+#!/bin/sh
+# SDD git-hook → CLI `sdd`. Вендоренный ./sddcp имеет приоритет над sdd из PATH (одна версия на проект).
+# Включение: git config core.hooksPath githooks
+# Исполнитель не найден — отказ с починкой, а не пропуск: хук, молча выходящий с 0, работает как --no-verify,
+# о котором никто не знает. Единственная дверь мимо проверки — явный git commit --no-verify.
+ARG="$1"
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || ROOT=.
+cd "$ROOT" || { echo "hook pre-commit: корень репозитория $ROOT недоступен — проверка не выполнена" >&2; exit 1; }
+if [ -f "$ROOT/sddcp/__main__.py" ]; then
+  for PY in python3 python py; do
+    command -v "$PY" >/dev/null 2>&1 && "$PY" -c "import sddcp" >/dev/null 2>&1 && exec "$PY" -m sddcp hook pre-commit "$ARG"
+  done
+fi
+command -v sdd >/dev/null 2>&1 && exec sdd hook pre-commit "$ARG"
+echo "hook pre-commit: нет ни python с пакетом sddcp, ни sdd в PATH — проверка не выполнена, хук отказывает." >&2
+echo "  Почините: pip install -e \".[all]\" в корне проекта (даёт и sdd, и python -m sddcp)." >&2
+exit 1

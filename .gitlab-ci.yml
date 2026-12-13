@@ -1,0 +1,132 @@
+# SDD Control Plane — CI для GitLab (в т.ч. корпоративного/self-hosted).
+# Переопределяйте переменные на уровне группы/проекта (Settings → CI/CD → Variables):
+#   PYTHON_IMAGE / POSTGRES_IMAGE — зеркало образов (registry.corp.local/...), если раннеры без интернета;
+#   PIP_INDEX_URL / PIP_TRUSTED_HOST — корпоративный PyPI;
+#   SDD_INSTALL — как ставить CLI (умолчание: из репозитория с пинами, по `pyproject.toml` проекта).
+#     У проекта БЕЗ `pyproject.toml` (`sdd init --no-vendor`) умолчание ставить нечем и потому ОТКАЗЫВАЕТ
+#     с названной причиной, а не падает ошибкой pip: пакета на PyPI нет, и
+#     собрать `pip install git+<URL>@<rev>` тоже не из чего — ревизия в `sdd.toml` есть, URL платформы
+#     в поставляемом дереве нет. Переменную задаёт перенимающий сам (Settings → CI/CD → Variables),
+#     и формулировку причины несёт сам отказ, а не этот комментарий;
+# Гейты в GitLab = смерженный MR (sdd.toml [gates].mode = "mr"): джоб sdd-gates проверяет, что статус
+# approved/done поставлен отдельным коммитом не-автором без агентских трейлеров. Code owner approval —
+# Premium/Ultimate; на Free tier sdd-gates — единственная серверная защита.
+# Стадии build/test вашего продукта добавляйте рядом — sdd validate их не заменяет.
+
+# Необязательный файл с дополнительными джобами: include идёт по `rules: exists`, а не безусловно.
+# Безусловный `include` на ОТСУТСТВУЮЩИЙ файл — ошибка конфигурации и красный пайплайн; с `exists`
+# файла нет, include не срабатывает, и остаётся набор ниже.
+include:
+  - local: ci/contour.yml
+    rules:
+      - exists: [ci/contour.yml]
+
+variables:
+  PYTHON_IMAGE: "python:3.12-slim"
+  POSTGRES_IMAGE: "postgres:18-alpine"
+  SDD_INSTALL: 'if [ -f pyproject.toml ]; then pip install -q --constraint constraints.txt ".[all]"; else echo "SDD_INSTALL: ставить нечем — в проекте нет pyproject.toml, а пакета на PyPI нет; задайте SDD_INSTALL переменной проекта (Settings → CI/CD → Variables)" >&2; exit 2; fi'
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+
+default:
+  image: $PYTHON_IMAGE
+  cache:
+    key: pip
+    paths: [.pip-cache]
+  before_script:
+    - eval "$SDD_INSTALL"
+
+# Джобы, которым нужна история git и сам git в образе (python:*-slim его не содержит).
+.with-git:
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - command -v git >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null)
+    # Клон CI настраивается как любой клон: без hooksPath хуки SDD не запускаются, и `sdd validate` отказывает
+    # с этой же командой. Коммит, который делает сам CI, идёт под хуками: validate в хуке и проверяет его.
+    - git config core.hooksPath githooks
+    - eval "$SDD_INSTALL"
+
+stages:
+  - validate
+  - conformance
+  - e2e
+  - graph
+
+# Процесс: плейсхолдеры, ID, resources → реестр, задачи, ADR-ссылки, индексы, (approvals — если mode=approvals).
+# Нужен git в образе: клон джоба приходит с `.git`, и без git неизменяемость ADR не проверить — в CI (задана
+# переменная CI) validate отвечает на это ошибкой, а не предупреждением «ПРОВЕРКА ПРОПУЩЕНА», и джоб красный.
+sdd-validate:
+  extends: .with-git
+  stage: validate
+  script:
+    - sdd validate
+    - sdd graph ingest --dry-run   # парсинг + битые ссылки, БД не нужна
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# Юнит-слой: stdlib unittest по tests/unit, без сервисов; gates-тесты требуют git. В проектах без tests/unit не запускается.
+sdd-unit:
+  extends: .with-git
+  stage: validate
+  script:
+    # Переменная проекта SDD_GATES_MODE=mr нужна только джобу sdd-gates, но GitLab отдаёт её всем джобам,
+    # а окружение главнее sdd.toml: тест, собирающий изолированный проект с mode=approvals и не снимающий
+    # переменную сам, получил бы режим mr. `variables:` джоба её НЕ перебивает (переменная проекта старше
+    # по приоритету GitLab), поэтому она снимается в script.
+    - unset SDD_GATES_MODE
+    - sdd test unit
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      exists: ["tests/unit/*.py"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["tests/unit/*.py"]
+
+# Линтер CLI (правила — pyproject [tool.ruff]).
+sdd-lint:
+  stage: validate
+  script:
+    - pip install -q ruff
+    - ruff check sddcp
+  # `exists` у КАЖДОГО правила, как у sdd-unit и sdd-template: `ruff check sddcp` в проекте без каталога
+  # `sddcp/` (так создаёт `sdd init --no-vendor`) отвечает ошибкой `E902`, поэтому без `exists` в правиле
+  # default-ветки джоб у перенимающего создавался бы и падал на первом её пайплайне. `changes` этого не
+  # закрывает: оно судит ДИФФ, а не наличие пути.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: ["sddcp/**/*", "pyproject.toml"]
+      exists: ["sddcp/**/*"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["sddcp/**/*"]
+
+# Каждый коммит с кодом в MR ссылается на существующую спеку (spec: <type>-<slug>) —
+# серверная страховка локального commit-msg хука. База диапазона — CI_MERGE_REQUEST_DIFF_BASE_SHA.
+sdd-commits:
+  extends: .with-git
+  stage: validate
+  script:
+    - sdd hook commit-range "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+# Гейты в режиме mr: смена статуса approved/done — отдельный коммит ревьюера (не автора, без Lease:/Session:).
+sdd-gates:
+  extends: .with-git
+  stage: validate
+  script:
+    # merged-results-пайплайн: HEAD — временный merge-коммит, поэтому head = SHA source-ветки
+    - sdd gates check --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --head "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+  rules:
+    # переменная проекта SDD_GATES_MODE=mr (Settings → CI/CD → Variables) — иначе джоб не запускается (в approvals он no-op)
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $SDD_GATES_MODE == "mr"
+
+# Только в репозитории платформы: шаблон нового проекта не отстал от файлов процесса.
+sdd-template:
+  stage: validate
+  script:
+    - sdd template check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      exists: ["SDD/AGENTS.TEMPLATE.md"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      exists: ["SDD/AGENTS.TEMPLATE.md"]
