@@ -1,14 +1,42 @@
-# sightSDD — SDD Control Plane
+# sightSDD
 
 **English** · [Русский](README.ru.md)
 
-sightSDD helps people and AI agents agree on what to build, divide the work and check the result before merging. It brings spec-driven development (SDD), a dependency graph and task coordination together in one command-line tool, `sdd`.
+**Spec-driven development for developers and AI agents**
 
-**Example from an online store.** A shopper wants to save products to a list of favorites. Write down what should happen when the shopper signs in again and when they click the button a second time. One agent can build the button on the product page while another implements storage. Agree on the data format first. If both agents need to change the same module, list it as a shared resource on their tasks. To check the result, save an item, sign out, sign back in, confirm the item is still there and remove it.
+With sightSDD, you describe how a feature should work and agree on how to test it before you start coding. Requirements, tasks and test results live in Git alongside the code. The `sdd` command creates documents from templates and checks that they contain the information needed for review.
 
-**Where to start.** In a fresh copy of the platform, follow the [quick start](#quick-start), then [create your own project](#how-to-use-it) and continue in its directory. If someone has already created your project, start with its `README.md`.
+## Example request
+
+> Let shoppers save products to a list of favorites. They should still see their favorites when they sign back in.
+
+| Stage | What the team does |
+|---|---|
+| Agree on the behavior | Clicking the heart adds a product to favorites. Clicking it again removes it. |
+| Split the work | Agree on the list format. One contributor builds the button on the product page. Another saves the list in the shopper’s profile. |
+| Test the result | Save a product, sign out and sign back in. Check that the product is still there. Click the heart again and confirm that the product is gone from the list. |
+
+A developer or an AI agent can work from this description. If two contributors need to edit the same module, list it as a resource in both tasks. The coordination service can then account for the overlap when assigning work.
+
+## Where to start
+
+**Joining a project that already uses sightSDD?** Open its `README.md`. You’ll find the agent instructions in `AGENTS.md` and a sample first prompt in `SDD/PROMPT.md`. You can skip project creation.
+
+**Trying sightSDD on a new project?** Extract the sightSDD archive and open a terminal in the folder containing `pyproject.toml`. Activate a virtual environment with Python 3.11 or later. You can create the project folder without Docker.
+
+1. Install the core package with `python -m pip install .`
+2. Run `sdd version` to check the installation.
+3. Run `cd ..` to leave the platform folder. Create your project with `sdd init shop --owner demo`. Replace `demo` with your Git name. Use quotes if it contains spaces.
+4. Run `cd shop` and open the new project’s `README.md`. It explains how to set up Git and make your first commit.
+
+New projects use English by default. Add `--lang ru` to create one in Russian. The core package lets you create projects and validate documents. For the graph, coordination and AI agent tools over MCP, run `python -m pip install ".[all]"` from the platform folder.
+
+[Test the platform with Docker](#quick-start) · [Choose an installation method](#create-a-project) · [Update a project](#update-a-project) · [Choose a language](#project-and-display-languages)
 
 [SDD workflow guide](sddcp/i18n/templates/en/SDD/README.md) · [AGENTS.md](AGENTS.md) · [SDD/PROMPT.md](SDD/PROMPT.md) · [Long paths on Windows](docs/windows-long-paths.en.md)
+
+<details>
+<summary>How specifications, the dependency graph and task coordination work</summary>
 
 ## How the platform works
 
@@ -29,7 +57,16 @@ Files define the work. The coordination database tracks who is doing it. The gra
 | The same process covers work beyond software development | Each `SDD/profiles/<class>.md` defines resources, risk policy, gates and the definition of done (DoD). |
 | One CLI | `sdd init · validate · new · approve · graph · coord · mcp · hook · test` in the `sddcp/` package |
 
+</details>
+
 ## Quick start
+
+Use this section to test the platform itself with Docker. If you have already created a project, continue with its README.
+
+**Check ports 5432, 6379 and 3000 before you start.** If any port is busy, read the port instructions below first. Run step 2 as a single command chain to avoid changing another database.
+
+<details>
+<summary>Install the platform and start local services</summary>
 
 Open the root of the unpacked platform in Bash (Git Bash on Windows). You need Python and pip in a dedicated virtual environment, Git, Docker with Compose and the ports in step 2. See `requires-python` in `pyproject.toml` for the Python requirement. Check that connection settings from other projects are unset.
 
@@ -65,6 +102,11 @@ sdd graph ingest
 sdd validate
 ```
 
+</details>
+
+<details>
+<summary>What to do if a port is busy</summary>
+
 **Port already in use.** If the services fail to start, the chain in step 2 stops. Another container may cause `Bind for 127.0.0.1:5432 failed: port is already allocated`. A host process on Docker Desktop for Windows may cause `ports are not available: … bind: Only one usage of each socket address …`. The exact wording depends on your Docker installation.
 
 - **(a) Stop what holds the port.** Identify the owner first. This may be another platform environment or an unrelated service.
@@ -90,12 +132,26 @@ While the platform uses the template defaults, `sdd coord init` prints `[contour
 
 After (a) or (b), repeat step 2. Appending the same test password line to `.env` a second time is harmless.
 
+</details>
+
+**Connect an AI agent**
+
+Open the project folder in a client that supports the Model Context Protocol (MCP). If the client does not load `.mcp.json` automatically, copy both server commands and their settings into the client configuration. Run them from the project root. You can also use `sdd` in a terminal without MCP.
+
+<details>
+<summary>MCP settings and agent identities</summary>
+
 The MCP servers `sdd-graph` and `sdd-coord` are registered in [.mcp.json](.mcp.json) with `python -m sddcp mcp …` by default or `sdd mcp …` when you use `init --no-vendor`.
 When creating a project with a local package copy and no `python` on PATH, `init` records its interpreter’s full path and tells you. In the environment your IDE uses for MCP, check that the interpreter can import the project dependencies or that `sdd` is available for a project without a package copy. IDE and terminal paths can differ.
 
-Claude Code launched in this directory gets both tool sets. Configuration lives in [sdd.toml](sdd.toml). Supply secrets only through the environment. The lease `holder` has the form `local/<host>/<user>/<agent name>/<session>`. The session is stored in `.sdd/session` in this checkout. MCP, CLI and hooks share it across restarts. Two Claude Code processes in the same directory with the same name have one holder. Separate worktrees have distinct sessions. An agent name in `.sdd/agent` takes precedence over `SDD_AGENT`. Several sessions on one machine can use the same coordination database.
+Project settings are in [sdd.toml](sdd.toml). Supply secrets only through the environment. The lease `holder` has the form `local/<host>/<user>/<agent name>/<session>`. The session is stored in `.sdd/session` in this checkout. MCP, CLI and hooks share it across restarts. Two sessions in the same directory under the same name share a holder. Separate worktrees have distinct sessions. An agent name in `.sdd/agent` takes precedence over `SDD_AGENT`. Several sessions on one machine can use the same coordination database.
+
+</details>
 
 ## How to use it
+
+<details>
+<summary>How the platform differs from your project</summary>
 
 There are two kinds of repository.
 
@@ -104,6 +160,8 @@ There are two kinds of repository.
 | Contents | `sddcp/` contains the CLI. `SDD/` holds the platform constitution, architecture, resource registry, spec directories and ADRs. `sddcp/template/` is the project template. | `SDD/` defines your project workflow. You can use a local copy of `sddcp/` or an installed `sdd`. |
 | `spec:` in commits | Required for changes to `sddcp/` | Required for project code. `sddcp/` is exempt via `[hooks].exempt_prefixes`. |
 | Template | Run `sdd template sync` after editing `SDD/specs/templates`, `profiles/`, `AGENTS.TEMPLATE.md` or configuration files. CI checks the result with `sdd template check`. | Not applicable |
+
+</details>
 
 ### Create a project
 
@@ -139,6 +197,9 @@ At the start of work, an agent reads `AGENTS.md`, runs `sdd sync` and `sdd coord
 
 A routine package upgrade does not require another `init`. The `--force` option adds only missing files. **`--overwrite` replaces template files and can destroy your edits.** It preserves the existing `.env` and applies the project ports set there. Save edits and check project settings before overwriting files.
 
+<details>
+<summary>For contributors to the platform</summary>
+
 ## Developing the platform itself
 
 If you are working on your own project, go to the next section. In the platform repository, run `sdd template sync` and then `sdd template check` after changing workflow files. Keep the platform module descriptions and edit the documents manually. Avoid running `sdd init` in the platform root to update these documents.
@@ -153,7 +214,14 @@ git grep -nE '^(owner: *[{]|your-|[-|].*your-|[^>#<].*(замените|In/Out/B
 
 Run `sdd validate` to check document structure. Plain text such as `your-…` can pass validation. The registry reserves `SDD/prd/core.md` for the product requirements document (PRD). In the first step below, create it from `SDD/prd/core-TEMPLATE.md`.
 
+</details>
+
 ## Project setup
+
+Start by writing down what you’re building and how the team will review changes. For each feature, agree on the requirements, split the work into tasks and check the result against the original request.
+
+<details>
+<summary>Project documents, review steps and approval commands</summary>
 
 All paths below start at the new project root. In `approvals` mode, set `--by` to the approver’s name. Add `--self` only when working alone and approving a document you own. In `mr` mode, approval takes effect when a merge request (MR) containing a separate reviewer commit is merged. Follow `SDD/skills/gate-in-mr.md`. The `sdd approve` commands do not apply in that mode.
 
@@ -165,22 +233,32 @@ All paths below start at the new project root. In `approvals` mode, set `--by` t
 
 Steps 1 and 2 establish your project rules. Follow the sequence yourself. The program does not require records of those gates to create your first specification. See the [agent instructions for a new project](sddcp/i18n/templates/en/SDD/AGENTS.md).
 
-## Resource registry granularity
+</details>
 
-The detail in `SDD/specs/resources.md` determines how much work can proceed in parallel. Give each module with its own lifecycle a resource. Avoid umbrella resources such as “the entire core” or “the entire backend”. One lease would block every dependent. If `coord_status().starved` persists, split the resources into smaller units or switch to `[coord] footprint = direct`.
+## How to split work across modules
+
+Give each independent module its own entry in `SDD/specs/resources.md`. For example, list the product page and the favorites store separately. If you list the whole project as one resource, starting a single task can block all the others. If `coord_status().starved` persists, split the resources into smaller units or switch to `[coord] footprint = direct`.
+
+<details>
+<summary>How to test collaboration between agents</summary>
 
 ## Test with multiple agents on one project
 
 The automatic scenario, `sdd test e2e`, copies the repository into a temporary directory, runs the gates as `e2e` and uses two holders to exercise `ready/claim/release`, transitive resource exclusions, lease expiration during work, slug reservations across clones, Git hooks and graph tools.
 
-To try this manually with multiple Claude Code sessions, follow these steps.
+To try this with your own agents, follow these steps.
 
 1. Start the local services, coordination and the graph in one chain. The platform uses the same three ports on 127.0.0.1 as the quick start. If any port is busy, first follow (a) or (b) under “Port already in use”. The `&&` chain stops on startup failure, keeping `sdd coord init` from contacting another service.
    `set -a; . ./.env; set +a && docker compose up -d --wait && sdd coord init && sdd graph enable && sdd graph ingest`
 2. Approve a spec with at least three tasks (gate2, gate3). Give the tasks different resources.
-3. Start two or three Claude Code sessions with **distinct identities**. A holder is tied to a checkout and agent name, as described in the quick start. Two terminals in one directory under the same name share a holder. Claiming the same task again renews it (“already held by you — renewed”). Give each session its own worktree (`git worktree add ../wt-<n>` or `--worktree`). Separate `.sdd/session` files give them distinct holders. Set the name in `.sdd/agent` for each worktree. This takes precedence over the shared `SDD_AGENT` value set by `.mcp.json`. Different `SDD_AGENT` values on MCP servers sharing one directory are insufficient. The CLI and hooks in that directory use `.sdd/agent.session`, which each MCP server overwrites on its first coordination call. The last writer wins. Coordination rejects the placeholder `agent` as an identity.
+3. Give each of two or three agents its own name and working directory. A holder is tied to a checkout and agent name, as described in the quick start. Two terminals in one directory under the same name share a holder. Claiming the same task again renews it (“already held by you — renewed”). Create a worktree for each session with `git worktree add ../wt-<n>`, replacing `<n>` with a number. If your client supports `--worktree`, you can use that client option instead. Separate `.sdd/session` files give them distinct holders. Set the name in `.sdd/agent` for each worktree. This takes precedence over the shared `SDD_AGENT` value set by `.mcp.json`. Different `SDD_AGENT` values on MCP servers sharing one directory are insufficient. The CLI and hooks in that directory use `.sdd/agent.session`, which each MCP server overwrites on its first coordination call. The last writer wins. Coordination rejects the placeholder `agent` as an identity.
 4. Tell each agent “Follow AGENTS.md and take the next ready task.” Expect distinct tasks, all holders in `list_leases` and `ok:false` when a different holder tries to claim an occupied task.
 5. Stop one session. After the TTL (`lease_ttl_s` in the profile), its task returns to `ready()`. Expiration alone does not write an `expired` event. Either `sdd coord gc`, which removes expired leases in the project, or a new claim on the same task records it. `ready()` and `changes()` only read state. Run `sdd coord gc` and check `changes()` for `expired`.
+
+</details>
+
+<details>
+<summary>How to estimate coordination service capacity</summary>
 
 ## Coordination capacity
 
@@ -193,6 +271,8 @@ Opening a connection for each call also limits the connection rate. The benchmar
 With the PostgreSQL default of 100 connections, reserve up to 25 for one `sdd test conformance` run. The peak bound is the largest `N` for which the estimated peak plus 25 stays below 100. In the example the peak bound is 133,630. The rate bound `⌊R* / (c + h/τ + b)⌋` gives **10,337 sessions as a theoretical upper bound**. Use the smaller of the two bounds. The model was tested at 3, 50 and 200 simulated sessions below the rate limit. Load steps at 200 sessions established `R*`. At thousands of sessions the lease and event tables grow, and costs such as `ready` may increase. Performance at that size remains unmeasured.
 
 To raise the limit, set `command: postgres -c max_connections=<n>` on `coord-db` in your `docker-compose.yml`. The client recognizes exhaustion by the server’s message. A non-Latin `lc_messages` setting may produce a general “Coordination unavailable” message instead. **The commit hook retries the lease check for up to two seconds. If it still cannot get a connection it permits the commit with a warning. Mutual exclusion is then not guaranteed.**
+
+</details>
 
 ## Repository layout
 
@@ -221,6 +301,9 @@ The platform uses **Apache-2.0**. The license text is in `LICENSE` at the root a
 
 The basic `pip install .` installation uses only the standard library. Optional extras add third-party packages. When distributing the software, check the terms of the packages you include.
 
+<details>
+<summary>Licenses for optional packages and services</summary>
+
 **Packages installed with the code**
 
 | Package | License | Source | Extras |
@@ -239,7 +322,12 @@ The basic `pip install .` installation uses only the standard library. Optional 
 
 The images are downloaded by the operator. Their terms concern the party running the service, which is especially relevant for SSPL. Check those terms separately from the licenses of installed client packages.
 
+</details>
+
 ## Troubleshooting
+
+<details>
+<summary>Merges, command errors, environment checks and frequently asked questions</summary>
 
 One integrator handles queued merges. Start with a clean, up-to-date `main`. If GitLab merged the branch, first update your local `main` to the merge commit. Choose one of the two `sdd integrate` forms below. Check the command result, task checkboxes and journal. If you have a remote, send the new commits separately with `git push <remote> main`.
 
@@ -269,3 +357,5 @@ If pushing fails, the response is empty or the hashes differ, pause task assignm
 | Graph writes are disabled, the graph was not rebuilt on `approve` or `ingest`, `gc` left graphs untouched, or the write marker belongs to another checkout or machine | Any checkout can read the graph. Clones, worktrees, archives and copied directories need separate write permission. The marker records the checkout root and hostname. `sdd graph enable` creates `.sdd/graph-enabled` outside Git. `sdd graph disable` removes it. `sdd graph ingest --host <host>` authorizes one operation without checking the marker. Only enable writes in the intended checkout. Its build replaces the project graph with the graph from its own tree. |
 | `sdd validate` cannot find a resource in the registry | Add the `kind:name` entry to `specs/resources.md`. |
 | `sdd validate` reports “missing uid” | A spec created outside `sdd new` needs a `uid:`. Generate one with `python -c "from sddcp.core.common import uuid7;print(uuid7())"`. |
+
+</details>
