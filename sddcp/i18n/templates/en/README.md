@@ -3,6 +3,20 @@
 This project uses SDD Control Plane. The `sdd` CLI brings together the spec-driven workflow in `SDD/`,
 the knowledge graph (`sdd graph`) and coordination between agents working in parallel (`sdd coord`).
 
+## First check without Docker
+
+Find a task that points to a missing requirement. Use a **new practice project** in its own folder. In an existing project, skip this exercise and follow your team's instructions. Keep the Python environment with `sdd` active. Use Bash or Git Bash and make sure Git knows your name and email.
+
+1. From the newly created project root, run `git init -b main`, then `git config core.hooksPath githooks` and `git config merge.ours.driver true`. Stage the files with `git add -A` and `git add --chmod=+x githooks/*`. Check the list with `git status --short`. If it contains only the new project files, run `git commit -m "Initial project" -m "spec: none"`.
+2. Run `git switch -c demo/favorites` and `sdd new feat favorites --owner demo --no-coord`. Replace `demo` with your Git name in quotes. Here `--no-coord` skips reserving the practice specification's name.
+3. In `SDD/specs/`, open the `feat-favorites` folder created by the command. In `requirements.md`, set the text of the first functional requirement to “The product stays in Favorites after the shopper signs back in.” In `tasks.md`, change the task text in row `T-01` to “Check the list after sign-in” and deliberately change its reference from `→ REQ-01` to `→ REQ-09`. Keep the markup and the other rows intact.
+4. Run `sdd validate`. For this draft, the command warns about the missing reference and exits with code 0. Then run `sdd graph ingest --dry-run`. It checks links without writing to a database and exits with code 1.
+5. Restore the `→ REQ-01` reference in `T-01`. Run both commands again. Both exit with code 0 and the broken link message is gone. You may still see a separate notice about the PRD until you describe your product.
+
+You have checked the link between a task and a requirement. Test the store's behavior separately. The exercise ends on the practice branch. For real work, start from a clean project and follow the approval steps below.
+
+**Working with a team or committing code.** Set up coordination to use the shared task queue. By default, committing code for a task requires a specification and an active lease with a `Lease:` trailer. The exercise flag leaves this rule in place. To use a persistent graph, connect its database. The instructions below cover both services and agent setup.
+
 ## Getting started
 
 **Language.** New projects default to English. Run `sdd init demo --owner alice --lang en` or use

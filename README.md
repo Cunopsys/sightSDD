@@ -33,6 +33,10 @@ A developer or an AI agent can work from this description. If two contributors n
 3. Run `cd ..` to leave the platform folder. Create your project with `sdd init shop --owner demo`. Replace `demo` with your Git name. Use quotes if it contains spaces.
 4. Run `cd shop` and open the new project’s `README.md`. It explains how to set up Git and make your first commit.
 
+**Working on your own?** Open “First check without Docker” in the practice project's README. Create a draft task, spot a missing requirement and fix the link. To work on code with a team, continue to coordination and graph setup in the same README.
+
+[The two-agent example](https://github.com/Cunopsys/sightSDD-example/blob/main/README.md) shows what happens when two agents try to take different tasks that share a resource.
+
 New projects use English by default. Add `--lang ru` to create one in Russian. The core package lets you create projects and validate documents. For the graph, coordination and AI agent tools over MCP, run `python -m pip install ".[all]"` from the platform folder.
 
 [Test the platform with Docker](#quick-start) · [Choose an installation method](#create-a-project) · [Update a project](#update-a-project) · [Choose a language](#project-and-display-languages)
