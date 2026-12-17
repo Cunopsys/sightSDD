@@ -1488,7 +1488,7 @@ CH4=$(chain_ready_of $A infra-e2e-beta); rcch4=$?
 expect "после [x] цепочка закрыта штатно: chain_ready пуст, зависимые от T-03 — обычные кандидаты" "[ $rcch4 -eq 0 ] && [ -z '$CH4' ]" "after [x] chain closed normally, chain_ready empty and dependents of T-03 ordinary candidates"
 git worktree remove --force ../wt-e >>"$STEP_LOG" 2>&1; git worktree remove --force ../wt-f >>"$STEP_LOG" 2>&1
 
-step "sdd integrate: интегратор мержит ветку одной командой → [x] по сверке, journal, docs-коммит, событие merged" "sdd integrate: one command merges the branch, verifies and marks [x], updates journal, commits docs and emits merged"
+step "sdd integrate ставит отметку и обновляет журнал, после push интегратор отправляет merged" "sdd integrate marks the task and updates the journal, then the integrator emits merged after push"
 git add -A >>"$STEP_LOG"; git commit -q -m "before integrate" >>"$STEP_LOG" 2>&1
 rm -rf ../wt-g ../wt-h; git worktree prune
 git worktree add -q ../wt-g -b spec/feat-e2e-alpha/T-06 || refuse "worktree add failed"
@@ -1505,30 +1505,49 @@ LI7=$(claim_lease $A task:feat-e2e-alpha#T-07 60)
 spec: feat-e2e-alpha
 Lease: $LI7" 2>&1 | grep -v "^warning" | tail -2 )
 # T-07 намеренно БЕЗ release(done): integrate её ветки должен дать skipped, а не отметку
+# The fixture has a bare origin. Local marks must precede the push, shared events must follow it.
+confirm_remote(){
+  local sha
+  printf '%s\n' "$2" >>"$STEP_LOG"
+  [ "$1" -eq 3 ] || return 1
+  sha=$(printf '%s\n' "$2" | jq "assert d['coord']=='awaiting_push' and d['event'] is None; print(d['merge_commit'])") || return 1
+  [ "$(git remote get-url --push origin)" = "$E2E_REMOTE" ] || return 1
+  git push -q origin main >>"$STEP_LOG" 2>&1 || return 1
+  sdd integrate --post-merge "$sha"
+}
+integrate_remote(){
+  local out
+  out=$(sdd integrate "$@")
+  confirm_remote "$?" "$out"
+}
 T0=$(python -c "import time; print(time.time())")
 OUTI=$(sdd integrate spec/feat-e2e-alpha/T-06); rci=$?
+OUTI=$(confirm_remote "$rci" "$OUTI"); rci=$?
 DTI=$(python -c "import time; print(f'{time.time() - $T0:.3f}')")
 expect "integrate T-06: rc=0, [x] по сверке Lease:, событие merged (cursor)" "[ $rci -eq 0 ] && grep -q '^- \[x\] T-06 ' SDD/specs/feat-e2e-alpha/tasks.md && echo \"\$OUTI\" | grep -q '\"cursor\"'" "integrate T-06: rc=0, [x] after matching Lease:, merged event (cursor)"
 expect "integrate: итоговая строка в journal + строки коммитов (journal_sync), дерево чистое" "grep -q 'integrate spec/feat-e2e-alpha/T-06 → main: T-06' SDD/specs/feat-e2e-alpha/journal.md && grep -q 'T-06 code' SDD/specs/feat-e2e-alpha/journal.md && [ -z \"\$(git status --porcelain)\" ]" "integrate: final journal entry and commit records (journal_sync), clean tree"
 DOCSC=$(git log --format=%H --grep="^integrate: spec/feat-e2e-alpha/T-06" -n 1)
 DOCSB=$(git log -1 --format=%B "$DOCSC" 2>>"$STEP_LOG"); rcdb=$?
 expect "docs-коммит интегратора принят commit-msg без spec:/Lease: (require_lease не мешает интеграции)" "[ -n \"$DOCSC\" ] && [ $rcdb -eq 0 ] && echo \"\$DOCSB\" | grep -q '^integrate: spec/feat-e2e-alpha/T-06' && ! echo \"\$DOCSB\" | grep -q 'Lease:'" "commit-msg accepted integrator’s docs commit without spec:/Lease: (require_lease allows integration)"
-e2e_term E2E_INTEGRATE_0 "однократная операция: merge ветки не повторить, поэтому прогон один; замер ВКЛЮЧАЕТ merge — мерится команда целиком" "One run because branch merge cannot be repeated. Timing includes the entire command and the merge"
+e2e_term E2E_INTEGRATE_0 "Один прогон, поскольку слияние не повторить. Замер включает слияние, push и подтверждение" "One run because the merge cannot be repeated. Timing includes merge, push and confirmation"
 e2e_term E2E_INTEGRATE_1 "население замера — склонированный ЖИВОЙ корпус, и он растёт: время шага зависит от корпуса — числа спек и их содержимого, — поэтому порог на этом населении не измеримая величина" "The cloned live corpus grows. Timing depends on specification count and content, so a fixed threshold is inapplicable"
 budget_report "sdd integrate T-06" "$DTI" 1 5 "$E2E_INTEGRATE_0" "$E2E_INTEGRATE_1"
-OUTJ=$(sdd integrate spec/feat-e2e-alpha/T-07); rcj=$?
+OUTJ=$(integrate_remote spec/feat-e2e-alpha/T-07); rcj=$?
 expect "integrate ветки без release(done): merge ок, lease в skipped (no_release), [x] не поставлен" "[ $rcj -eq 0 ] && echo \"\$OUTJ\" | grep -q 'no_release' && ! grep -q '^- \[x\] T-07 ' SDD/specs/feat-e2e-alpha/tasks.md" "integrate branch without release(done): merged, lease skipped (no_release), still unchecked"
 OUTK=$(sdd integrate spec/feat-e2e-alpha/T-06 2>>"$STEP_LOG"); rck=$?; printf '%s\n' "$OUTK" >>"$STEP_LOG"
 expect "повторный integrate той же ветки → already merged (rc=1)" "refused_with $rck 1 \"\$OUTK\" 'already merged'" "repeating integrate on the same branch gives already merged (rc=1)"
 MEV=$(sdd coord --holder $A changes --cursor 0 --limit 500 | jq "print(sum(1 for e in d['events'] if e['kind'] == 'merged'))")
 expect "changes(): оба события merged (задача T-06 и ветка T-07 с пустыми targets)" "[ '$MEV' = '2' ]" "changes(): both merged events (task T-06 and branch T-07 with empty targets)"
-# --emit-only: повторная публикация для уже смерженной ветки идемпотентна (тот же merged:<sha> → тот же cursor)
+# A remote requires a verified pending event. Retry the original merge to recover its cursor.
 C6=$(echo "$OUTI" | jq "print(d['event']['cursor'])")
 OUTE=$(sdd integrate --emit-only spec/feat-e2e-alpha/T-06); rce=$?
-CE=$(echo "$OUTE" | jq "print(d['event']['cursor'])")
-expect "--emit-only уже смерженной ветки: rc=0, source=git, тот же cursor (идемпотентность merged:<sha>)" "[ $rce -eq 0 ] && [ -n '$C6' ] && [ '$C6' = '$CE' ] && echo \"\$OUTE\" | grep -q '\"source\": \"git\"'" "--emit-only on merged branch: rc=0, source=git, same cursor (merged:<sha> idempotency)"
+expect "--emit-only без сохранённого события требует --post-merge" "[ $rce -eq 1 ] && echo \"\$OUTE\" | grep -q -- '--post-merge'" "--emit-only without a saved event requires --post-merge"
+M6=$(echo "$OUTI" | jq "print(d['merge_commit'])")
+OUT6=$(sdd integrate --post-merge "$M6"); rc6=$?
+CE=$(echo "$OUT6" | jq "print(d['event']['cursor'])")
+expect "повтор T-06 возвращает прежний cursor" "[ $rc6 -eq 0 ] && [ -n '$C6' ] && [ '$C6' = '$CE' ]" "retrying T-06 returns the original cursor"
 MEV2=$(sdd coord --holder $A changes --cursor 0 --limit 500 | jq "print(sum(1 for e in d['events'] if e['kind'] == 'merged'))")
-expect "--emit-only не создал дубль события" "[ '$MEV2' = '$MEV' ]" "--emit-only emitted no duplicate"
+expect "повторы не создали дубль события" "[ '$MEV2' = '$MEV' ]" "retries emitted no duplicate"
 # task done --check из подкаталога видит те же коммиты (PYTHONPATH — код этой копии, не соседний чекаут)
 ( cd sddcp && PYTHONPATH="$SCR" python -m sddcp task done feat-e2e-alpha#T-06 --check >>"$STEP_LOG" 2>&1 ); rcs=$?
 expect "task done --check из подкаталога → OK (path-половина не зависит от cwd)" "[ $rcs -eq 0 ]" "task done --check from a subdirectory succeeds (path check independent of cwd)"
@@ -1568,7 +1587,7 @@ Lease: $LP2" 2>&1 | grep -v "^warning" | tail -1 )
 sdd coord --holder $A release "$LP2" --outcome done >>"$STEP_LOG"
 git merge -q --no-ff --no-edit spec/feat-e2e-alpha/T-02 2>&1 | grep -v "^warning" | tail -1   # «кнопка Merge»: merge без sdd integrate
 MSHA=$(git rev-parse HEAD)
-OUTP=$(sdd integrate --post-merge "$MSHA"); rcp=$?
+OUTP=$(integrate_remote --post-merge "$MSHA"); rcp=$?
 expect "post-merge: [x] T-02 по Lease:, docs-коммит поверх merge-коммита, событие merged (cursor)" "[ $rcp -eq 0 ] && grep -q '^- \[x\] T-02 ' SDD/specs/feat-e2e-alpha/tasks.md && echo \"\$OUTP\" | grep -q '\"post_merge\": true' && echo \"\$OUTP\" | grep -q '\"cursor\"' && [ \"\$(git rev-parse HEAD^)\" = \"$MSHA\" ]" "post-merge: T-02 [x] matches Lease:, docs commit after merge commit, merged event (cursor)"
 expect "post-merge: строка журнала той же формы, что у sdd integrate" "grep -q 'integrate spec/feat-e2e-alpha/T-02 → main: T-02' SDD/specs/feat-e2e-alpha/journal.md" "post-merge journal entry has the same format as sdd integrate"
 HP=$(git rev-parse HEAD); OUTP2=$(sdd integrate --post-merge "$MSHA"); rcp2=$?
@@ -1596,7 +1615,7 @@ LS9=$(claim_lease $A task:feat-e2e-alpha#T-09 120)
 spec: feat-e2e-alpha
 Lease: $LS9" 2>&1 | grep -v "^warning" | tail -1 )
 sdd coord --holder $A release "$LS9" --outcome done >>"$STEP_LOG"
-sdd integrate spec/feat-e2e-alpha/T-09 >>"$STEP_LOG" 2>&1
+integrate_remote spec/feat-e2e-alpha/T-09 >>"$STEP_LOG" 2>&1 || refuse "Не удалось подтвердить spec/feat-e2e-alpha/T-09" "Could not confirm spec/feat-e2e-alpha/T-09"
 OUT2=$(syncB --limit 20); rc2=$?
 C2=$(echo "$OUT2" | jq "print(d['next_cursor'])")
 expect "после integrate: merged_mine о моей спеке, ff-merge подтянул main в ветку, курсор сдвинулся, rc=0" "[ $rc2 -eq 0 ] && echo \"\$OUT2\" | grep -q 'merged_mine' && echo \"\$OUT2\" | grep -q '\"to\":' && python -c \"import sys; sys.exit(0 if $C2 > $C1 else 1)\"" "after integrate: merged_mine for my specification, fast-forward brought main into branch, cursor advanced, rc=0"
@@ -2084,7 +2103,7 @@ expect "integrate --dry-run: gate_stale по одобренному докуме
 # Код merge-base — ответ: 0 предок, 1 не предок, иное — ошибка; без захвата кода упавшая команда читалась бы как «не предок».
 git merge-base --is-ancestor spec/gate-stale-probe HEAD 2>>"$STEP_LOG"; rcanc=$?
 expect "--dry-run ничего не смержил (ветка ещё не предок HEAD)" "[ $rcanc -eq 1 ]" "--dry-run left branch unmerged (still outside HEAD history)"
-sdd integrate spec/gate-stale-probe >>"$STEP_LOG" 2>&1; rc=$?
+integrate_remote spec/gate-stale-probe >>"$STEP_LOG" 2>&1; rc=$?
 VGS=$(sdd validate 2>&1)
 expect "после merge validate предупреждает о расхождении гейта" "[ $rc -eq 0 ] && echo \"\$VGS\" | grep -q '${E2E_RECORD}' && echo \"\$VGS\" | grep -q '${E2E_REAPPROVE}'" "validate warns about gate drift after merge"
 in_approvals sdd approve infra-e2e-beta gate2 --by reviewer >>"$STEP_LOG" 2>&1; rc=$?
@@ -2128,7 +2147,7 @@ spec: none" >>"$STEP_LOG" 2>&1
 git checkout -q main
 OUTGS4=$(in_approvals sdd integrate spec/gate-stale-reapprove --dry-run 2>>"$STEP_LOG")   # запись ветки — в approvals/
 expect "запись ветки не совпадает с её же документом → gate_stale остаётся" "echo \"\$OUTGS4\" | grep -q 'gate_stale'" "branch record disagrees with branch document, gate_stale remains"
-sdd integrate spec/gate-stale-reapprove >>"$STEP_LOG" 2>&1
+integrate_remote spec/gate-stale-reapprove >>"$STEP_LOG" 2>&1 || refuse "Не удалось подтвердить spec/gate-stale-reapprove" "Could not confirm spec/gate-stale-reapprove"
 in_approvals sdd approve infra-e2e-beta gate2 --by reviewer >>"$STEP_LOG" 2>&1
 sdd validate --fix >>"$STEP_LOG" 2>&1; git add -A >>"$STEP_LOG"; git commit -q -m "re-approve after append" >>"$STEP_LOG" 2>&1
 # зеркальный случай: ветка несёт ТОЛЬКО запись гейта, а документ в main уехал после неё
@@ -2158,7 +2177,7 @@ spec: none" >>"$STEP_LOG" 2>&1
 OUTGS5=$(in_approvals sdd integrate review/stale-record --dry-run 2>>"$STEP_LOG")   # запись ветки — в approvals/
 expect "ревью-ветка, созданная ДО правки документа: gate_stale про уехавший документ (симметричная половина)" "echo \"\$OUTGS5\" | grep -q 'gate_stale' && echo \"\$OUTGS5\" | grep -q '${E2E_MAIN}'" "review branch created before document edit: gate_stale on changed document (reverse case)"
 expect "предупреждение названо один раз, дубля между проходами нет" "[ \$(echo \"\$OUTGS5\" | grep -c '\"kind\": \"gate_stale\"') -eq 1 ]" "warning issued once across both passes"
-sdd integrate review/stale-record >>"$STEP_LOG" 2>&1
+integrate_remote review/stale-record >>"$STEP_LOG" 2>&1 || refuse "Не удалось подтвердить review/stale-record" "Could not confirm review/stale-record"
 in_approvals sdd approve infra-e2e-beta gate2 --by reviewer >>"$STEP_LOG" 2>&1
 sdd validate --fix >>"$STEP_LOG" 2>&1; git add -A >>"$STEP_LOG"; git commit -q -m "re-approve after stale-record" >>"$STEP_LOG" 2>&1
 OUTGS6=$(sdd validate 2>&1); rcgs6=$?
@@ -2248,14 +2267,17 @@ expect "спека без секции DONE: sdd dod честно называе
 rm -rf SDD/specs/quick-dod-probe SDD/approvals/quick-dod-probe.md; sdd validate --fix >>"$STEP_LOG" 2>&1
 git add -A >>"$STEP_LOG"; git commit -q -m "cleanup dod probe" >>"$STEP_LOG" 2>&1
 
-step "slug-lease освобождается post-commit хуком после коммита спеки" "post-commit hook releases slug lease after specification commit"
+step "Интегратор снимает резерв имени после подтверждения основной ветки" "The integrator releases the slug after confirming the default branch"
 SDD_HOLDER=$A sdd new feat slug-free --owner alice >>"$STEP_LOG" 2>&1
 N0=$(slug_leases_of $A slug:feat-slug-free); rn0=$?
 git checkout -q -b spec/feat-slug-free 2>>"$STEP_LOG"; sdd validate --fix >>"$STEP_LOG"; git add -A >>"$STEP_LOG"; SDD_HOLDER=$A git commit -q -m "spec feat-slug-free" >>"$STEP_LOG" 2>&1
 N1=$(slug_leases_of $A slug:feat-slug-free); rn1=$?
-git checkout -q main && git merge -q --no-edit spec/feat-slug-free >>"$STEP_LOG" 2>&1
+git checkout -q main && git merge -q --no-ff --no-edit spec/feat-slug-free >>"$STEP_LOG" 2>&1
+NLOCAL=$(slug_leases_of $A slug:feat-slug-free); rnlocal=$?
+expect "локальное слияние сохраняет резерв" "[ $rnlocal -eq 0 ] && [ \"$NLOCAL\" -eq 1 ]" "local merge keeps the slug reserved"
+integrate_remote --post-merge "$(git rev-parse HEAD)" >>"$STEP_LOG" 2>&1; rnmerge=$?
 N2=$(slug_leases_of $A slug:feat-slug-free); rn2=$?
-expect "slug-lease: была ($N0), в ветке осталась ($N1), после merge в main снята ($N2)" "[ $rn0 -eq 0 ] && [ $rn1 -eq 0 ] && [ $rn2 -eq 0 ] && [ \"$N0\" -eq 1 ] && [ \"$N1\" -eq 1 ] && [ \"$N2\" -eq 0 ]" "slug lease: before ($N0), retained on branch ($N1), released after merge into main ($N2)"
+expect "slug-lease: была ($N0), в ветке осталась ($N1), после подтверждения main снята ($N2)" "[ $rnmerge -eq 0 ] && [ $rn0 -eq 0 ] && [ $rn1 -eq 0 ] && [ $rn2 -eq 0 ] && [ \"$N0\" -eq 1 ] && [ \"$N1\" -eq 1 ] && [ \"$N2\" -eq 0 ]" "slug lease: before ($N0), retained on branch ($N1), released after confirming main ($N2)"
 
 step "очистка стенда: graph gc / coord purge по префиксу" "test environment cleanup: graph gc / coord purge by prefix"
 sdd graph ingest --graph "${SDD_PROJECT}-gcprobe" >>"$STEP_LOG" 2>&1

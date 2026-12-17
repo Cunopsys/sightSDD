@@ -512,7 +512,7 @@ def c19():
 
 
 def c20(dsn, project):
-    """completed снимается только чужим holder'ом, видящим [x]; свой файл автора не считается."""
+    """Без remote completed снимается только чужим holder'ом, видящим [x]; свой файл автора не считается."""
     from .service import file_done  # noqa: F401
 
     a, b = make(dsn, project, "author"), make(dsn, project, "other")
@@ -535,7 +535,7 @@ def c20(dsn, project):
     check(
         tr(
             "coord.conformance.c20.1",
-            "C20 completed: автор со своим [x] не снимает запись, другой holder с [x] — снимает",
+            "C20 без remote: автор со своим [x] не снимает запись, другой holder с [x] — снимает",
         ),
         "task:conf#T-20" in pend and a_settled == [] and b_settled == ["task:conf#T-20"],
         f"pend={sorted(pend)} a={a_settled} b={b_settled}",
@@ -1842,9 +1842,23 @@ def c47(dsn, project):
     try:
         first = a.store.claim(p_name, "task:conf#T-30", "holder-a", 1, None, [])
         other = a.store.claim(p_name, "task:conf#T-31", "holder-a", 1, None, [])
+        target = "task:conf#T-32"
+        expired = a.store.claim(p_name, target, a.holder, 1)
+        foreign_target = "task:conf#T-33"
+        a.store.claim(p_name, foreign_target, a.holder, 1)
         time.sleep(1.5)
         again = a.store.claim(p_name, "task:conf#T-30", "holder-a", 60, None, [])
         foreign = b.store.claim(p_name, "task:conf#T-31", "holder-b", 60, None, [])
+        a.store.gc(p_name)
+        isolated = a.store.claim(project, target, a.holder, 60)
+        a.store.release(isolated["lease_id"], a.holder, "abandoned", project=project)
+        after_gc = a.store.claim(p_name, target, a.holder, 60)
+        late = a.release(expired["lease_id"], "done")
+        a.release(after_gc["lease_id"], "done")
+        chain = a.lease_chain(target)
+        taken = b.store.claim(p_name, foreign_target, b.holder, 60)
+        b.release(taken["lease_id"], "abandoned")
+        returned = a.store.claim(p_name, foreign_target, a.holder, 60)
         events = [
             e
             for e in a.store.changes(p_name, 0, limit=200)["events"]
@@ -1857,6 +1871,10 @@ def c47(dsn, project):
             and len(chained) == 1
             and chained[0]["prev_lease_id"] == first.get("lease_id")
             and foreign.get("prev_lease_id") is None
+            and late.get("reason") == "lost"
+            and after_gc.get("prev_lease_id") == expired["lease_id"]
+            and chain.get(after_gc["lease_id"]) == expired["lease_id"]
+            and all(x.get("ok") and "prev_lease_id" not in x for x in (isolated, taken, returned))
             and other.get("ok") is True
         )
         check(

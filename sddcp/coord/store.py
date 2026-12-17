@@ -622,6 +622,17 @@ class PostgresStore:
                     )
                 if conflict is not None and conflict.get("ok") is False:
                     return {**conflict, "target": target}
+                # GC can reap the row before a task is reclaimed. Look at the last
+                # transition across *all* holders, never past another claim or release.
+                if not expired_rows and target.startswith(("task:", "spec:")):
+                    last = self.conn.execute(
+                        "SELECT kind, holder, payload->>'lease_id' AS lease_id FROM events "
+                        "WHERE project = %s AND target = %s AND kind IN ('claimed', 'released', 'expired') "
+                        "ORDER BY cursor DESC LIMIT 1",
+                        (project, target),
+                    ).fetchone()
+                    if last and last["kind"] == "expired":
+                        expired_rows.append(last)
                 prev_lease_id = prev_lease_from(expired_rows, holder)
                 row = self.conn.execute(
                     "INSERT INTO leases (project, target, lease_id, holder, intent, resources, expires_at) "

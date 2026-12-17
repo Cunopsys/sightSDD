@@ -773,7 +773,7 @@ MESSAGES = {
     ),
     "core.taskcmd.journal_append.1": "No line {at} in spec {spec_id}'s journal.md ({len} lines)",
     "core.taskcmd._warnings_for.1": (
-        "released(done) events remain but the completed record was cleared by a merge, another ready call seeing a "
+        "released(done) events remain but the completed record was cleared by a merge, another local-only ready call seeing a "
         "checked task, or abandonment or failure. The mark will use an old lease"
     ),
     "core.taskcmd._warnings_for.2": "completed record exists, but released(done) events expired. Cannot verify Lease: trailers",
@@ -831,34 +831,19 @@ MESSAGES = {
         "run sdd task done manually"
     ),
     "core.taskcmd._finish.3": "NOT marked when merging {branch} → {main_name} (merge {value3}): {value4}",
-    "core.taskcmd._finish.4": (
-        "resolve the issue and run git commit (task marks and journal changes are in the working tree); then run sdd "
-        "integrate --emit-only {branch}"
-    ),
+    "core.taskcmd._finish.4": "Resolve the issue and run git commit for the task marks and journal. With a remote, run sdd integrate --post-merge <SHA> with the merge SHA after a successful push. Without a remote, run sdd integrate --emit-only {branch}.",
     "core.taskcmd._finish.5": "already done: {value1} marked earlier (merge {value2})",
     "core.taskcmd._finish.6": "no targets: no branch commits have a Lease: trailer with release(done)",
     "core.taskcmd._finish.7": "no targets marked (see skipped)",
     "core.taskcmd._finish.8": (
         "[warn] slug leases still held ({slug_release_error}) — the next post-merge run or TTL expiry will release them"
     ),
-    "core.taskcmd._finish.9": (
-        "settle_completed and the merged event were skipped; completed entries remain until a post-merge run or "
-        "another agent's ready finds a task mark; slug leases expire at the next post-merge run or at TTL"
-    ),
-    "core.taskcmd._finish.10": (
-        "[warn] completed entries retained ({value1}) — the next post-merge run or another agent's ready will clear "
-        "them once marked"
-    ),
-    "core.taskcmd._finish.11": (
-        "merged event skipped; completed entries remain until a post-merge run or another agent's ready finds a task "
-        "mark"
-    ),
+    "core.taskcmd._finish.9": "Skipped settle_completed and the merged event. Slug reservations expire at integration or at TTL.",
+    "core.taskcmd._finish.10": "[warn] completed entries retained ({value1}). With a remote, retry sdd integrate --post-merge <SHA> with the merge SHA after a successful push.",
+    "core.taskcmd._finish.11": "Skipped the merged event.",
     "core.taskcmd._finish.12": "[warn] gc: daily sweep failed ({error}) — no timestamp recorded; the next integrate will retry",
     "core.taskcmd._finish.13": "daily sweep and merged event skipped",
-    "core.taskcmd._post_merge_internal_error.1": (
-        "[ERROR] post-merge: internal error ({value1}: {value2}), unrelated to coordination — publish the merged "
-        "event with sdd integrate --emit-only {branch}"
-    ),
+    "core.taskcmd._post_merge_internal_error.1": "[ERROR] post-merge: internal error ({value1}: {value2}), unrelated to coordination. With a remote, run sdd integrate --post-merge <SHA> with the merge SHA after a successful push. Without a remote, run sdd integrate --emit-only {branch}.",
     "core.taskcmd._post_merge_internal_error.2": (
         "[warn] could not save the pending merged event (.sdd/pending-merged-<sha>.json) — see the original error above"
     ),
@@ -874,6 +859,9 @@ MESSAGES = {
     ),
     "core.taskcmd.post_merge.4": "working tree has changes — commit or stash them",
     "core.taskcmd.post_merge.5": "coordination unavailable ({value1}) — cannot determine merge targets",
+    "core.taskcmd.unpublished": "The shared branch does not confirm HEAD. Check the push and retry.",
+    "core.taskcmd.unverified_pending": "No verified event for this revision. Run sdd integrate --post-merge <SHA>.",
+    "core.taskcmd.stale_pending": "HEAD does not contain the pending merge.",
     "core.taskcmd.run_integrate.1": "incompatible flags: {value1}",
     "core.taskcmd.run_integrate.2": "branch required: sdd integrate <branch> or sdd integrate --post-merge <sha> after merging in GitLab",
     "core.taskcmd.run_integrate.3": "[warn] could not publish the merged event: {value1} — retry with {value2}",
@@ -1697,7 +1685,7 @@ MESSAGES = {
         "force the response is unknown+hint"
     ),
     "coord.conformance.c19.1": "C19 footprint modes: dependents blocks, direct does not, none ignores overlaps",
-    "coord.conformance.c20.1": "C20 completed: the author's own [x] keeps the record, another holder's [x] clears it",
+    "coord.conformance.c20.1": "C20 without a remote: the author's own [x] keeps the record, another holder's [x] clears it",
     "coord.conformance.c21.1": "C21 releasing an expired or reclaimed lease → lost, no completed record",
     "coord.conformance.c22.1": (
         "C22 schema_version: v3 → error suggesting sdd coord init. Init restores v{SCHEMA_VERSION}. "

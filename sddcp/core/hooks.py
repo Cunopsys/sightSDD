@@ -1779,7 +1779,8 @@ def release_slug_leases(files: list[str] | None = None) -> None:
     # остаются висеть, а следующий агент получит «slug занят» без подсказки, что уборка не
     # состоялась. Шаг идёт только на default-ветке, то есть предупреждение не попадает в коммиты
     # задачных веток: `on_default_branch()` вычисляется первым.
-    if not on_default_branch() or not sdd.coord_dsn(warn=True):
+    # With a remote, integrate verifies the shared branch before releasing reservations.
+    if not on_default_branch() or git("remote").strip() or not sdd.coord_dsn(warn=True):
         return  # резерв slug живёт до merge в main: второй агент не создаст ту же спеку в своём worktree
     svc = None
     try:

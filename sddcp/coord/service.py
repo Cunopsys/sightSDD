@@ -2011,19 +2011,26 @@ class CoordService:
         }
 
     def _snapshot(self) -> tuple[dict, list[dict], set[str], dict[str, str]]:
-        """Запись completed снимается, когда завершение видит ДРУГОЙ holder (в его файле уже [x]/done —
-        значит, оно смержено); по возрасту — никогда: невлитая работа ждёт влития сколько угодно, и её
-        запись держит цель от повторной выдачи. Свой файл автора отметки не несёт вовсе:
-        [x] ставит интегратор на main после merge.
-        Возвращает и `completed_by` {target: holder} тех же строк — для цепочки holder'а (compute_chain)."""
+        """С remote общую отметку подтверждает интегратор после отправки.
+        В локальном проекте достаточно отметки в дереве другого держателя."""
+        from ..core import hooks
+
         model = load_model()
-        leases, done = self.store.snapshot(self.project)  # одна транзакция под lock'ом
-        settled = [
+        leases, done = self.store.snapshot(self.project)
+        settled = [c["target"] for c in done if not c["target"].startswith(("task:", "spec:"))]
+        marked = [
             c["target"]
             for c in done
-            if (c["holder"] != self.holder and file_done(model, c["target"]))
-            or not c["target"].startswith(("task:", "spec:"))
+            if c["target"].startswith(("task:", "spec:"))
+            and c["holder"] != self.holder
+            and file_done(model, c["target"])
         ]
+        if marked:
+            try:
+                if not hooks.git("remote", cwd=str(sdd.REPO)).strip():
+                    settled.extend(marked)
+            except (hooks.GitError, hooks.GitMissing, OSError):
+                pass  # Cannot check Git remotes. Keep the completion pending.
         if settled:
             self.store.clear_completed(self.project, settled)
         completed_by = {c["target"]: c["holder"] for c in done if c["target"] not in settled}

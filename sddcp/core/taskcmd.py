@@ -3007,7 +3007,7 @@ def _save_pending(payload: dict) -> str | None:
 
 def _warnings_for(svc, targets: list[str], completed_targets: set[str]) -> list[dict]:
     """`warnings[]`: stale_release — done-события есть, но последний release ≠ done
-    (запись completed снята фактом влития, чужим ready с отметкой или своим abandon/failed); retention —
+    (запись completed снята фактом влития, чужим ready без remote с отметкой или своим abandon/failed); retention —
     has_release есть, done-событий уже нет."""
     warnings: list[dict] = []
     for t in targets:
@@ -3021,7 +3021,7 @@ def _warnings_for(svc, targets: list[str], completed_targets: set[str]) -> list[
                         "detail": tr(
                             "core.taskcmd._warnings_for.1",
                             "события released(done) есть, но запись completed снята (факт влития, чужой "
-                            "ready с отметкой или abandon/failed) — отметка пойдёт по старому lease",
+                            "ready без remote с отметкой или abandon/failed) — отметка пойдёт по старому lease",
                         ),
                     }
                 )
@@ -3389,6 +3389,32 @@ def _no_history(exc: Exception) -> bool:
     )
 
 
+def _published(commit: str, remotes: list[str]) -> bool:
+    """Compare with the server's actual default tip, not a possibly stale tracking ref."""
+    import subprocess
+
+    from . import hooks
+
+    if not remotes:
+        return True
+    remote = next((name for name in hooks.REMOTE_ORDER if name in remotes), min(remotes))
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", "--symref", "--exit-code", remote, "HEAD"],
+            capture_output=True,
+            timeout=30,
+            cwd=_rc(),
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    ref = "refs/heads/" + hooks.default_branch(cwd=_rc())
+    return result.returncode == 0 and result.stdout.decode(errors="replace").splitlines() == [
+        f"ref: {ref}\tHEAD",
+        f"{commit}\tHEAD",
+    ]
+
+
 def emit_only(branch: str) -> dict:
     """`sdd integrate --emit-only <branch>`: публикация потерянного события merged уже смерженной ветки —
     из pending-файла (основной путь) либо реконструкцией из git (fallback; ff: merge_commit = tip)."""
@@ -3412,6 +3438,14 @@ def emit_only(branch: str) -> dict:
             "stage": "precondition",
             "branch": branch,
         }
+    remotes = hooks.git("remote", cwd=_rc()).splitlines()
+    head = hooks.git("rev-parse", "HEAD", cwd=_rc()).strip()
+    if not _published(head, remotes):
+        return {
+            "error": tr("core.taskcmd.unpublished", "Общая ветка не подтверждает HEAD. Проверьте push и повторите."),
+            "stage": "precondition",
+            "branch": branch,
+        }
     payload, pending = None, None
     for p in sorted((sdd.REPO / ".sdd").glob("pending-merged-*.json")):
         try:
@@ -3419,8 +3453,32 @@ def emit_only(branch: str) -> dict:
         except Exception:
             continue
         if data.get("branch") == branch:
+            sha = data.get("merge_commit")
+            if (
+                not isinstance(sha, str)
+                or not re.fullmatch(r"[a-f0-9]{40,64}", sha)
+                or subprocess.run(
+                    ["git", "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True, cwd=_rc()
+                ).returncode
+            ):
+                return {
+                    "error": tr("core.taskcmd.stale_pending", "HEAD не содержит merge из pending."),
+                    "stage": "precondition",
+                    "branch": branch,
+                }
             payload, pending = data, p
             break
+    # A Git merge alone may still be missing its task marks. Only replay a verified delivery.
+    verified = payload.pop("_published_head", None) if payload else None
+    if remotes and verified != head:
+        return {
+            "error": tr(
+                "core.taskcmd.unverified_pending",
+                "Для этой ревизии нет подтверждённого события. Выполните sdd integrate --post-merge <SHA>.",
+            ),
+            "stage": "precondition",
+            "branch": branch,
+        }
     if payload is None:  # fallback: реконструкция из git
         tip = hooks.git("rev-parse", branch, cwd=_rc()).strip()
         merge_commit, rng = None, None
@@ -3700,8 +3758,10 @@ def integrate(branch: str, dry_run: bool = False, no_coord: bool = False) -> dic
         return {"ok": True, "dry_run": True, **base, "checks": checks, "warnings": warnings}
     # --- merge
     stage = "merge"
+    merge_options = ["--no-ff"] if not no_coord and hooks.git("remote", cwd=_rc()).strip() else []
     proc = subprocess.run(
-        ["git", "merge", "--no-edit", branch],
+        # A merge parent pair lets --post-merge reconstruct the original range after push.
+        ["git", "merge", "--no-edit", *merge_options, branch],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -3991,8 +4051,7 @@ def _finish(
                 "detail": (proc.stderr or proc.stdout).strip()[:300],
                 "hint": tr(
                     "core.taskcmd._finish.4",
-                    "исправить причину и git commit (отметки/journal в рабочей копии); затем sdd integrate "
-                    "--emit-only {branch}",
+                    "Исправьте ошибку и выполните git commit для отметок и журнала. С remote после успешной отправки выполните sdd integrate --post-merge <SHA> с SHA слияния. Без remote выполните sdd integrate --emit-only {branch}.",
                     branch=branch,
                 ),
             }
@@ -4013,6 +4072,17 @@ def _finish(
         )
     if no_coord:
         return {**result, "coord": "skipped", "event": None}
+    remotes = hooks.git("remote", cwd=_rc()).splitlines()
+    if not _published(docs_commit, remotes):
+        return {
+            **result,
+            "coord": "awaiting_push",
+            "event": None,
+            "event_error": tr(
+                "core.taskcmd.unpublished", "Общая ветка не подтверждает HEAD. Проверьте push и повторите."
+            ),
+            "retry": f"sdd integrate --post-merge {merge_commit}",
+        }
     # сбой координации — поле ошибки шага и строка [warn]; прочее — ошибка программы: pending merged, [ERROR] и проброс.
     # Сделанное выше (docs-коммит, [x], journal) не откатывается
     from ..coord.store import coordination_errors
@@ -4039,23 +4109,23 @@ def _finish(
             branch,
             tr(
                 "core.taskcmd._finish.9",
-                "settle_completed и событие merged не вызывались; completed — до факта (следующий пост-merge по отметке, "
-                "чужой ready с отметкой), slug-lease — следующий пост-merge или TTL",
+                "settle_completed и событие merged не вызывались. Резерв slug снимается при интеграции или по TTL.",
             ),
         )
         raise
     # --- снятие completed отмеченных целей: факт — [x] в main; тот же SHA, что у
     # merged (свой префикс: один ключ двумя операциями контракт запрещает); повтор по тому же merge — сохранённый ответ
-    if marked:
+    # On a retry after push, the marks were committed by the first pass.
+    confirmed = marked + already if remotes else marked
+    if confirmed:
         try:
-            settled = svc.settle_completed(marked, idempotency_key=f"settle:merged:{merge_commit}")
+            settled = svc.settle_completed(confirmed, idempotency_key=f"settle:merged:{merge_commit}")
             result["settled"] = list(settled.get("cleared", [])) if isinstance(settled, dict) else []
         except coord_errors as exc:
             print(
                 tr(
                     "core.taskcmd._finish.10",
-                    "[warn] completed не снят ({value1}) — снимет следующий пост-merge по отметке или чужой ready с "
-                    "отметкой",
+                    "[warn] completed не снят ({value1}). При наличии remote после отправки повторите sdd integrate --post-merge <SHA> с SHA слияния.",
                     value1=sdd.redact_dsn(exc),
                 ),
                 file=sys.stderr,
@@ -4068,8 +4138,7 @@ def _finish(
                 branch,
                 tr(
                     "core.taskcmd._finish.11",
-                    "событие merged не вызывалось; completed — до факта (следующий пост-merge по отметке, чужой ready с "
-                    "отметкой)",
+                    "событие merged не вызывалось.",
                 ),
             )
             raise
@@ -4113,7 +4182,7 @@ def _finish(
         ev = svc.emit("merged", f"branch:{branch}", payload, idempotency_key=f"merged:{merge_commit}")
         return {**result, "event": {"cursor": ev.get("cursor")}}
     except coord_errors as exc:
-        pending = _save_pending(payload)
+        pending = _save_pending({**payload, "_published_head": docs_commit} if remotes else payload)
         return {
             **result,
             "event": None,
@@ -4134,13 +4203,12 @@ def _post_merge_internal_error(exc: BaseException, payload: dict, branch: str, s
     print(
         tr(
             "core.taskcmd._post_merge_internal_error.1",
-            "[ERROR] пост-merge: внутренняя ошибка ({value1}: {value2}), не сбой координации — событие merged: sdd "
-            "integrate --emit-only {branch}",
+            "[ERROR] пост-merge: внутренняя ошибка ({value1}: {value2}), не сбой координации. С remote после успешной отправки выполните sdd integrate --post-merge <SHA> с SHA слияния. Без remote выполните sdd integrate --emit-only {branch}.",
             value1=type(exc).__name__,
             value2=sdd.redact_dsn(exc),
             branch=branch,
         )
-        + (f"; {skipped}" if skipped else ""),
+        + (f" {skipped}" if skipped else ""),
         file=sys.stderr,
     )
     if pending is None:

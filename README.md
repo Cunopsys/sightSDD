@@ -86,6 +86,9 @@ For English messages in this shell, run `export SDD_LANG=en`. This setting leave
 # 0. Use Bash (Git Bash on Windows) in a fresh copy of the platform.
 git init -b main && git config core.hooksPath githooks
 git config merge.ours.driver true   # Keep our INDEX.md on merge and regenerate it with sdd validate --fix
+# Only for a fresh ZIP on Windows. Review staged files before committing.
+git add --chmod=+x -- githooks/
+git ls-files --stage -- githooks/  # Expect mode 100755 for the hooks
 
 # 1. See requires-python in pyproject.toml. Core commands use the standard library. The graph and coordination use extras.
 pip install -e ".[all]"            # Other options include pipx or uv tool install. From source you can use python -m sddcp …
@@ -263,6 +266,18 @@ To try this with your own agents, follow these steps.
 4. Tell each agent “Follow AGENTS.md and take the next ready task.” Expect distinct tasks, all holders in `list_leases` and `ok:false` when a different holder tries to claim an occupied task.
 5. Stop one session. After the TTL (`lease_ttl_s` in the profile), its task returns to `ready()`. Expiration alone does not write an `expired` event. Either `sdd coord gc`, which removes expired leases in the project, or a new claim on the same task records it. `ready()` and `changes()` only read state. Run `sdd coord gc` and check `changes()` for `expired`.
 
+### How to hand a task over for review
+
+Check your working directory with `git rev-parse --show-toplevel` and the `holder` field in `sdd coord status`. If another holder owns the lease, stop. Check your agent name and directory. Never copy another session. Before claiming work, compare resource names with `SDD/specs/resources.md`. A typo in `--resources` can look like a new name.
+
+Two messages in the shared task journal or change discussion are enough.
+
+> Author → reviewer · `feat-favorites#T-01` · `a31c209` · Check whether favorites survive signing back in. The local test passed.
+>
+> Reviewer → author · `feat-favorites#T-01` · `a31c209` · The list is empty after signing back in. Please fix it.
+
+Check the SHA with `git rev-parse --short HEAD`. After a fix, send the new SHA. Keep the old response in the history and avoid duplicate requests on the same revision. A review alone does not transfer ownership or grant gate approval. If a person needs to decide, say who and what you need. Without an explicit signal the state is unknown. A missing lease alone does not mean work has stopped.
+
 </details>
 
 <details>
@@ -339,7 +354,9 @@ The images are downloaded by the operator. Their terms concern the party running
 
 One integrator handles queued merges. Start with a clean, up-to-date `main`. If GitLab merged the branch, first update your local `main` to the merge commit. Choose one of the two `sdd integrate` forms below. Check the command result, task checkboxes and journal. If you have a remote, send the new commits separately with `git push <remote> main`.
 
-The `merged` event, queue status and graph update may appear before the commits reach the server. With `--post-merge` the merge itself may already be on the server while the task checkboxes are still in a local commit. Before assigning the next task, compare `git rev-parse main` with the first field of `git ls-remote <remote> refs/heads/main`. Substitute your remote name and default branch for `<remote>` and `main`.
+With coordination and a remote, the command creates a separate merge commit. If you see `coord: awaiting_push` (exit 3), the shared branch has not confirmed the result. After a successful push, run the command in `retry` — `sdd integrate --post-merge <SHA>`. Use the merge SHA from the response. The integrator publishes `merged` only after verification. If exit 3 reports an event delivery failure, follow the `retry` for that failure instead.
+
+Before assigning the next task, compare `git rev-parse main` with the first field of `git ls-remote <remote> refs/heads/main`. Use your remote (priority goes to `origin`, then `gitlab`, then by name) and default branch. Queue status alone does not confirm a push.
 
 If pushing fails, the response is empty or the hashes differ, pause task assignment. Compare branch history, task checkboxes and the journal with the coordination event stream and graph. Reconcile differences and repeat the check. Without a remote, the local check is sufficient.
 
@@ -347,7 +364,7 @@ If pushing fails, the response is empty or the hashes differ, pause task assignm
 |---|---|
 | Which platform runs the project CLI and hooks? | `sdd version` shows the package location (external checkout, project repository or outside Git), revision, edits, distance behind upstream based on local refs without fetching, and pin status. `sdd version --pin` records the external checkout’s revision as `[platform] rev` in `sdd.toml`. With `[platform] enforce = true`, `pre-commit` and `commit-msg` reject mismatches. This helps prevent accidental use of stale tools. `SDD_PLATFORM_CHECK=0`, `git commit --no-verify` and worktree changes can bypass it. |
 | Leftover data after e2e, conformance or ci-local | In a checkout with graph writes enabled, preview cleanup with `sdd graph gc --prefix e2e-,conformance-,ci-local- --dry-run` and `sdd coord purge --prefix e2e-,conformance-,ci-local- --dry-run`. Graph `gc` requires write permission even for the preview. Omitting `--dry-run` deletes the selected data. |
-| An agent’s branch is ready, `release(done)` | For a local merge, the integrator runs `sdd integrate spec/<id>/T-NN` on clean `main`. It merges the branch, runs `sdd validate --fix` and calls `sdd task done` for branch targets found through `Lease:` and `targets_for_leases`. Targets without a release are `skipped`. It appends a final line to `journal.md`, makes one documentation commit `integrate: <branch> → main (…)` and sends `merged{branch, merge_commit, commits, targets}` to `changes()` for agents to sync. A conflict triggers `merge --abort` and `{"error":"conflict","files":[…]}`. If GitLab already merged the MR, run `sdd integrate --post-merge <merge-commit-sha>` on `main` to complete the remaining steps. A single-parent commit is rejected. `--dry-run` shows commits, leases and targets without merging. `--no-coord` merges, validates and commits without checking off tasks. For failures after the merge, check `stage`. A `validate` failure may call for `git reset --hard ORIG_HEAD` only after saving local changes and checking the intended recovery point. For `commit`, fix the problem and run `git commit`. If publishing the event failed, use the printed `sdd coord emit merged …` command. |
+| An agent’s branch is ready, `release(done)` | For a local merge, the integrator runs `sdd integrate spec/<id>/T-NN` on clean `main`. It merges the branch, runs `sdd validate --fix` and calls `sdd task done` for branch targets found through `Lease:` and `targets_for_leases`. Targets without a release are `skipped`. It appends a final line to `journal.md`, makes one documentation commit `integrate: <branch> → main (…)` and sends `merged{branch, merge_commit, commits, targets}` to `changes()` for agents to sync. A conflict triggers `merge --abort` and `{"error":"conflict","files":[…]}`. If GitLab already merged the MR, run `sdd integrate --post-merge <merge-commit-sha>` on `main` to complete the remaining steps. A single-parent commit is rejected. `--dry-run` shows commits, leases and targets without merging. `--no-coord` merges, validates and commits without checking off tasks. For failures after the merge, check `stage`. A `validate` failure may call for `git reset --hard ORIG_HEAD` only after saving local changes and checking the intended recovery point. For `commit`, fix the problem and run `git commit`. If event delivery fails, run the command in `retry`. |
 | Two agents on one machine | In each worktree with a local package copy, run `python -m sddcp …` from its root. The `sdd` on PATH, or `python -m sddcp` from outside the repository, may use another checkout’s editable install. You can also set `PYTHONPATH=<checkout-path>`. In `approvals` mode, someone other than the spec owner approves the gate, for example with `sdd approve <ID> gate2 --by <reviewer>`. The integrator checks off `[x]` after `release(done)`. |
 | `coord_status` reports “Coordination unavailable” | Run `docker compose up -d coord-db` and check the DSN. Use `127.0.0.1` instead of `localhost`. The agent operates in advisory mode. |
 | `coord_status` or `sdd coord …` returns `mode: saturated` | The service is running but has no free connections. Retry after a few seconds. If it persists, increase `max_connections` or reduce the agent count. See “Coordination capacity”. Other `sdd` commands, apart from `sdd coord` and the commit hook, report “Coordination unavailable” on exhaustion. |
