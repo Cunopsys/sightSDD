@@ -1,8 +1,8 @@
-# COORDINATION v0.11 — контракт координации агентов
+# COORDINATION v0.12 — контракт координации агентов
 
 [README проекта](../README.md) · In the source distribution, open this link for the English guides.
 
-> Статус: draft · v0.11.
+> Статус: draft · v0.12.
 > Reference-бэкенд: PostgreSQL (reference-реализация в пакете координации). Любой другой бэкенд обязан проходить `sdd test conformance`.
 
 ## 1. Назначение
@@ -26,6 +26,10 @@ claim(target, holder, ttl_s?, intent?, resources?, idempotency_key?,
                                                       footprint_source?, footprint_unjudged?, resources_warning? }
                                                   | { ok: false, held_by, intent, expires_at }
                                                   | { ok: false, blocked_by: [ { target, holder, overlap[] } ], hint }
+                                                  | { ok: false, target, reason: review_* }
+review(target, action?, cursor?, after?, executor?, branch?, ttl_s?, sha?, note?, idempotency_key?)
+                                                 -> { ok: true, target, state, cursor, ... }
+                                                  | { ok: false, target, reason: review_* }
 renew(lease_id, holder, ttl_s?, idempotency_key?)
                                                  -> { ok: true, expires_at } | { ok: false, reason: lost | unknown }
 release(lease_id, holder, outcome, note?, force?, by?, idempotency_key?)
@@ -187,7 +191,7 @@ retry:   mode: saturated (store жив, мест нет) → повторить 
 | SQLite | по контракту, не реализован (соло, одна машина) | `BEGIN IMMEDIATE` + `INSERT OR IGNORE` | колонка + реап | writer lock | `UPDATE … RETURNING` | `rowid` |
 | k8s Lease | только liveness (нет серверного expiry) | `resourceVersion` CAS | конвенция клиента | — | — | — |
 
-Добавление бэкенда: реализуйте `allocate/claim/renew/release/completed/clear_completed/settle_completed/abandon_completed/list/snapshot/changes/emit/gc/stats/has_release/done_lease_ids/targets_for_leases/purge_projects/init_schema/schema_version/check_schema`,
+Добавление бэкенда: реализуйте `allocate/review/claim/renew/release/completed/clear_completed/settle_completed/abandon_completed/list/snapshot/changes/emit/gc/stats/has_release/done_lease_ids/targets_for_leases/purge_projects/init_schema/schema_version/check_schema`,
 а также `lease_by_id`, `lease_predecessors`, `release_fact`, `stale_projects` и операции очереди `mr_*`.
 Сверьте интерфейс с `PostgresStore`. Декоратор `_retrying` охватывает только часть методов. Разместите реализацию
 в отдельном модуле `sddcp/coord/`, зарегистрируйте схему DSN в `open_store()` и добейтесь, чтобы
@@ -199,3 +203,34 @@ retry:   mode: saturated (store жив, мест нет) → повторить 
 обновления пакета; версия хранится в `coord_meta.schema_version`, клиент отказывает при несовпадении.
 Изменения контракта — новая минорная версия здесь и в коде сервиса координации.
 Клиенты сверяют `coord_status().contract`; retention событий — суточный проход сборщика из `sdd integrate` (горизонт `[coord] events_retention_days`, по умолчанию 30); проекту без влитий — ручной `sdd coord gc`.
+
+## 9. Допуск перед стартом зависимой задачи
+
+В версии 0.12 можно потребовать ревью A и отдельное разрешение на **одну новую лизу B**. Без правила работает обычная цепочка. Перед включением обновите все пишущие клиенты и сборщик до контракта 0.12. Схема остаётся 7. Старый клиент при прямом доступе к БД не проверяет правило. Держатели доверенные, проверяется различие их идентификаторов. Для каждого участника нужна отдельная рабочая копия. Не используйте тестовый режим `SDD_COORD_NO_LOCK`.
+
+Пример для двух клонов. У исполнителя и ревьюера разные holder из `sdd coord status`. В обеих копиях известна связь B с A в `tasks.md`. Команды выполняет ревьюер, кроме явно названных шагов исполнителя. В примере Bash замените имена и подставляйте возвращённый `cursor` после каждого изменения. Текущий курсор можно получить через `show`. Для нового правила без истории укажите 0.
+
+```bash
+A='task:feat-demo#T-01'
+B='task:feat-demo#T-02'
+sdd coord review "$B" show
+sdd coord review "$B" require --cursor 0 --after "$A" --executor "$EXECUTOR" --branch next --ttl 3600
+```
+
+- Исполнитель завершает A через `release --outcome done`. В `changes` видны исход и лиза A. На чистой ветке `next` от A команда `ready` может показывать B среди `chain_ready` этому исполнителю. Прямой `claim` B, в том числе с `--resources`, пока закрыт. Общая лиза `spec:feat-demo` тоже закрыта. Включение поверх действующей лизы B или всей спеки невозможно.
+- Ревьюер получает объект через Git, проверяет содержимое и полный SHA. Для приёмки нужен коммит, где A и B связаны и единственный трейлер `Lease:` соответствует последнему завершению A у этого исполнителя. Временная отметка `completed` должна ещё существовать. Строка в теле сообщения, произвольный предок или последующий коммит без трейлера не подходят.
+- Для возврата выполните `sdd coord review "$B" return --cursor "$CUR" --sha "$SHA" --note 'rework'`. Переход закрыт. Обычное текстовое замечание состояния не меняет. Исполнитель исправляет A с новой лизой, завершает её и переносит ветку старта на новый коммит. Сверьте новый объект и запишите **два** решения.
+
+```bash
+sdd coord review "$B" accept --cursor "$CUR" --sha "$SHA"
+# CUR_ACCEPT — cursor из ответа accept
+sdd coord review "$B" grant --cursor "$CUR_ACCEPT" --sha "$SHA"
+```
+
+Исполнитель выполняет `sdd coord claim "$B"`. Новая выдача под блокировкой проекта проверяет держателя, завершение A, фактическую ветку, HEAD, чистоту рабочего дерева и срок по часам БД. Сверка Git ограничена тремя секундами и относится к моменту чтения. Не меняйте рабочую копию параллельно. Проверка охватывает обычные неотслеживаемые файлы и изменения подмодулей. Игнорируемые файлы не учитываются.
+
+Успех расходует разрешение (`used`). Конфликт ресурсов не расходует его. Уже выданная лиза сохраняется, повторный claim своей живой лизы продлевает её. На повторный старт после освобождения или потери нужны новые accept и grant. При повторе с тем же ключом в пределах 24 часов возвращается сохранённый ответ без новой выдачи или продления. Сверьте живую лизу отдельно. Приёмка и разрешение не доказывают интеграцию. Проверьте событие интегратора, отметку задачи в общей ветке и достижимость принятого коммита, например `git merge-base --is-ancestor "$SHA" origin/main` после получения изменений без переписывания истории.
+
+Правило меняет только установивший его ревьюер, указав текущий курсор. `revoke` закрывает допуск. Истечение срока, возврат или отзыв не выключают контроль. При завершении или отмене отдельный `disable` возвращает автономный режим. При смене условий остановите исполнителя на время выключения и повторной установки с новым курсором. В `changes` событие `chain_review` несёт курсор перехода, а `payload.previous_cursor` указывает курсор до перехода. Последнее состояние, включая курсор после выключения, хранится в `coord_project_state` независимо от уборки ленты. После обрыва запросите `show`. Поле `state` сообщает последнее решение, `expired` показывает истечение срока. Только `claim` проверяет все условия.
+
+Коды отказа начинаются с `review_`. При `review_stale` перечитайте решение. При `review_checkout` сверьте ветку, ревизию и чистоту. При `review_completion` доказательство завершения A изменилось или отсутствует. Сверьте интеграцию и лизы. После подтверждённой интеграции можно явно завершить контроль. Для новой работы по A завершите её с новой лизой и повторите ревью. При `review_corrupt` выдача закрыта до восстановления данных. MCP `review` использует те же действия и поля, `ttl_s` соответствует `--ttl`, `idempotency_key` соответствует `--key`.

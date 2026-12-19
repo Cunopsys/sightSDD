@@ -1,6 +1,9 @@
 """Английские тексты по ключам места вызова."""
 
 MESSAGES = {
+    "coord.conformance.c58": "C58 independent review and one start of B across GC, replay and replacement of A's lease",
+    "coord.cli.review": "inspect or change permission to start a task once",
+    "coord.mcp.review.description": "Review for starting task B. show reads the decision. Changes need cursor (initially 0). require sets after=A, executor, branch, ttl_s. accept, return and grant need the full sha. revoke blocks starting, disable turns off the rule.",
     "language.project": "sdd.toml must define [project] as a table",
     "language.config": "sdd.toml [project] lang must be ru or en",
     "language.flag": "use ru or en for --lang",
@@ -1260,7 +1263,9 @@ MESSAGES = {
     ),
     "core.hooks.lease_liveness_problem.4": (
         "lease {lease_id} belongs to '{lease_holder}', while the commit comes from checkout '{holder}' — use your own "
-        "lease. Claim your own target or ask the holder to release this one (`sdd coord release`)"
+        "lease. Claim your own target or ask the holder to release this one (`sdd coord release`). "
+        "Check the checkout (`git rev-parse --show-toplevel`) and the current holder "
+        "(`sdd coord status`, holder field)"
     ),
     "core.hooks.lease_liveness_problem.5": (
         "lease {lease_id} covers `{target}` for specification {lease_spec} but the commit references {ref}. An active "
@@ -1609,7 +1614,7 @@ MESSAGES = {
     "coord.cli.run_command.1": '[ERROR] sdd coord run: supply the command after "--", for example: {RUN_EXAMPLE}',
     "coord.cli.run_command.2": "[ERROR] sdd coord run: could not start the command — {exc}",
     "coord.cli.register.1": (
-        "coordination: ready | claim | renew | release | keepalive | run | list | changes | allocate | emit | status "
+        "coordination: ready | review | claim | renew | release | keepalive | run | list | changes | allocate | emit | status "
         "| init | gc | purge | abandon-completed"
     ),
     "coord.cli.register.2": "apply the database schema (the only command that runs DDL, required after a package upgrade)",
@@ -2036,6 +2041,10 @@ MESSAGES = {
         "--resources includes extra resources beyond those declared by the spec: {value1} (declared: {value2}). A "
         "narrower list is allowed silently. A broader list is reported so others can see it"
     ),
+    "coord.service.claim.unregistered": (
+        "Missing from the shared registry: {names}. Check the spelling in SDD/specs/resources.md. "
+        "This branch may be introducing these resources."
+    ),
     "coord.service.release.1": "release --force requires --by <person's name>",
     "coord.service.abandon_completed.1": "abandon-completed requires --by <person's name>",
     "coord.service.mr_enqueue.1": (
@@ -2181,11 +2190,15 @@ MESSAGES = {
     ),
     "graph.ingest.ingest.9": "FalkorDB unavailable ({host}:{port}): {exc} — docker compose up -d",
     "graph.ingest.ingest.10": "Graph '{name}' rebuilt ({host}:{port}).",
+    "graph.ingest.files_changed": "SDD files changed during parsing. The graph was left untouched.",
     # graph.mcp
     "graph.mcp.graph.1": "Graph not configured ({value1}): {GRAPH_HINT}",
     "graph.mcp.graph.2": "FalkorDB unavailable ({host}:{port}): {exc}. Run docker compose up -d, then sdd graph ingest",
     "graph.mcp.freshness.1": "Could not read graph metadata",
     "graph.mcp.freshness.2": "Graph snapshot metadata missing. Run sdd graph ingest",
+    "graph.mcp.unknown": "Links in this checkout are unknown ({reason}). Check the files or build an isolated graph.",
+    "graph.mcp.snapshot_only": "Links in this checkout are unknown. Snapshot only — {message}",
+    "graph.mcp.query_failed": "Could not read the full graph response.",
     "graph.mcp.freshness.3": "The graph predates the SDD files. Results may differ from main. Run sdd graph ingest",
     "graph.mcp._down.1": "FalkorDB unavailable ({value1}: {exc}). Run docker compose up -d, then sdd graph ingest",
     "graph.mcp.impact.1": "Resource '{resource_id}' not found",

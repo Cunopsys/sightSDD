@@ -66,7 +66,22 @@ A stable SDD ID identifies each node. For nodes derived from documents, `source`
 | `Initiative` | `prd/initiatives/<file>` | Charter frontmatter | `title, status, source` |
 | `Incident` | `incident:<id>` | A specification’s `origin:` field, for example in ops or fix | `source` |
 | `Lesson` | `L-<date>-<hash6(title)>` | `memory/lessons.md` | `date, title, kind, keywords, text, source` |
-| `Meta` | `_meta` | ingest.py | `schema_version, ingested_at, root, fingerprint, building` |
+| `Meta` | `_meta` | ingest.py | `schema_version, ingested_at, root, fingerprint, building, build_id` |
+
+## Checking links on a working branch
+
+For `impact`, `why` and `trace`, check `coverage.complete` first. Only `true` lets you interpret an empty result as evidence that the checked sources contain no matching explicit links. When it is `false`, the result for this checkout is unknown. Treat any lists from the graph as hints, even when `stale` is `false`.
+
+- `source` names the FalkorDB graph. `build_id` identifies the build. If the build changes during a query, no single build can be identified.
+- `requested_fingerprint` represents working files at query time. `read_fingerprint` represents the snapshot. Unknown values are `null`.
+- `reason` explains incomplete coverage, for example `fingerprint_mismatch`, `build_changed`, `git_conflict` or `unverified_build`. Complete answers have a `null` reason. Older builds without an identifier retain limited coverage until the next regular rebuild.
+
+The SHA-256 fingerprint covers the paths and contents of Markdown files on disk in `prd`, `specs`, `adr`, `memory` and `profiles`, including new files and uncommitted changes. CRLF is normalized to LF. It excludes `journal.md` and paths containing a `templates`, `prompts` or `personal` component. If an ancestor directory has one of those names and the fingerprint is empty, coverage is unknown. This check does not attest to an entire commit or a separate staged version of a file. Checks at the boundaries of a read do not lock out concurrent edits.
+
+1. In the intended checkout, inspect `git rev-parse HEAD`, `git status --short --untracked-files=all -- SDD` and `git ls-files -u -- SDD`. Resolve conflicts. Compare the links with the working files and `git diff HEAD -- SDD`. Inspect untracked files separately.
+2. Run `sdd graph ingest --dry-run`. If it passes, run `sdd graph snapshot`. Open the HTML file at the path shown in the output. Use `--out` to choose another path. Click a node in the local snapshot to see incoming and outgoing links. Neither command writes to a database.
+3. For the exact MCP queries use a **separate disposable FalkorDB instance**. Replace `PORT` with its local port. The test graph here is `branch-review`. Set `FALKOR_HOST=127.0.0.1`, `FALKOR_PORT=PORT` and `SDD_PROJECT=branch-review` for the build and a new graph server process in this checkout. Clear any inherited shared server password. Leave the coordination environment unchanged.
+4. On that instance only, run `sdd graph ingest --host 127.0.0.1 --port PORT --graph branch-review`. After a successful build, start `sdd mcp graph` through your client. Check `coverage.source`, both fingerprints and completeness. Repeat the check if files change. Stop the disposable instance when finished.
 
 ## Edges
 

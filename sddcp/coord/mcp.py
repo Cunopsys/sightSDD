@@ -262,6 +262,29 @@ def ready(
 @guarded
 @mcp.describe(
     lambda: tr(
+        "coord.mcp.review.description",
+        "Ревью для старта задачи B. show читает решение. Изменения требуют cursor (сначала 0). require задаёт after=A, executor, branch, ttl_s. accept, return, grant требуют полного sha. revoke закрывает старт, disable выключает контроль.",
+    )
+)
+def review(
+    target: str,
+    action: str = "show",
+    cursor: int = -1,
+    after: str = "",
+    executor: str = "",
+    branch: str = "",
+    ttl_s: int = 0,
+    sha: str = "",
+    note: str = "",
+    idempotency_key: str = "",
+) -> dict:
+    return svc().review(target, action, cursor, after, executor, branch, ttl_s, sha, note, idempotency_key)
+
+
+@mcp.tool()
+@guarded
+@mcp.describe(
+    lambda: tr(
         "coord.mcp.claim.description",
         """Атомарный claim: task:<spec>#T-NN | spec:<id> (quick) | resource:kind:name.
     Footprint выводится из файлов (или `resources` через запятую); TTL — из профиля класса

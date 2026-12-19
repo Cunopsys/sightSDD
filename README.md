@@ -6,9 +6,9 @@
 
 [Download the latest release](https://github.com/Cunopsys/sightSDD/releases/latest) · [Try the interactive example](https://cunopsys.github.io/sightSDD/#demo) · [Compare editions](https://cunopsys.github.io/sightSDD/#choose)
 
-With sightSDD, you describe how a feature should work and agree on how to test it before you start coding. Requirements, tasks and test results live in Git alongside the code. The `sdd` command creates documents from templates and checks that they contain the information needed for review.
+**Your agent finished a task. Can it start the next one?** With review required for a pair of tasks, the sightSDD coordination service blocks claims on the second task until an independent reviewer accepts the exact commit and separately authorizes the next task. Another agent can review the work.
 
-**Which edition should I use?** This repository contains the Python CLI for checking specs. You can also run the dependency graph and coordination service when several contributors work in parallel. For a workflow with just Git and a text editor, start with the [Markdown templates](https://github.com/Cunopsys/sightSDD-templates).
+`sdd` creates and checks specs. Git keeps requirements, tasks and test results together. With access to the right tools, agents using cloud or local models can share a repository. Prefer a text editor? Try the [Markdown templates](https://github.com/Cunopsys/sightSDD-templates).
 
 ## Example request
 
@@ -50,7 +50,7 @@ New projects use English by default. Add `--lang ru` to create one in Russian. T
 
 - **[SDD/](SDD/)** holds requirements, plans and acceptance criteria. Profiles in `SDD/profiles/` define the rules for development, DevOps, architecture, analysis and operations.
 - **Knowledge graph** (FalkorDB) — the `sdd-graph` MCP server provides `impact`, `why`, `history`, `trace`, `orphans` and `lessons`. Use `sdd graph` to build and manage the graph with `ingest`, `enable`, `disable`, `status`, `gc` and `snapshot`. See the [graph schema](docs/graph-schema.en.md).
-- **Coordination** (PostgreSQL, `sdd coord`) lets an agent select available work, claim a task for a limited time, renew the lease and release it. The [coordination contract](docs/coordination-contract.en.md) describes `ready · claim · renew · release · changes`.
+- **Coordination** (PostgreSQL, `sdd coord`) lets an agent select available work, claim a task for a limited time, renew the lease and release it. The [coordination contract](docs/coordination-contract.en.md) describes `ready · claim · renew · release · review · changes`.
 
 Files define the work. The coordination database tracks who is doing it. The graph is a searchable index you can rebuild from the files.
 
@@ -270,13 +270,21 @@ To try this with your own agents, follow these steps.
 
 Check your working directory with `git rev-parse --show-toplevel` and the `holder` field in `sdd coord status`. If another holder owns the lease, stop. Check your agent name and directory. Never copy another session. Before claiming work, compare resource names with `SDD/specs/resources.md`. A typo in `--resources` can look like a new name.
 
-Two messages in the shared task journal or change discussion are enough.
+For a manual review, exchange two messages in the shared task journal or change discussion.
 
 > Author → reviewer · `feat-favorites#T-01` · `a31c209` · Check whether favorites survive signing back in. The local test passed.
 >
 > Reviewer → author · `feat-favorites#T-01` · `a31c209` · The list is empty after signing back in. Please fix it.
 
-Check the SHA with `git rev-parse --short HEAD`. After a fix, send the new SHA. Keep the old response in the history and avoid duplicate requests on the same revision. A review alone does not transfer ownership or grant gate approval. If a person needs to decide, say who and what you need. Without an explicit signal the state is unknown. A missing lease alone does not mean work has stopped.
+Check the SHA with `git rev-parse HEAD`. After a fix, send the new SHA. Keep the old response in the history and avoid duplicate requests on the same revision. A review alone does not transfer ownership or grant gate approval. If a person needs to decide, say who and what you need. Without an explicit signal the state is unknown. A missing lease alone does not mean work has stopped.
+
+Before requiring review between two tasks in one spec, upgrade all clients that write to the shared database, including the cleanup job. The example shortens the SHA for readability. Use the full SHA for a decision. Record it with the task ID, test result and reviewer response in the journal or change discussion.
+
+When a reviewer enables the [rule for starting the next task](docs/coordination-contract.en.md), `chain_ready` only indicates that dependencies are ready. To block the next start, the reviewer records a request for changes (`return`). A message alone has no effect on access. After the fix, request review of the new revision. The reviewer accepts the tested SHA (`accept`) and separately authorizes one start (`grant`). The executor can then claim the task. Check integration separately. Without this rule, the workflow stays the same.
+
+### Check the graph against your working branch
+
+Run `sdd graph snapshot` from the project root and open the HTML file at the path shown. This reads the working files without writing to the shared database. For `impact`, `why` and `trace`, check `coverage.complete`. When it is `false`, an empty list cannot rule out dependencies. Compare the changes with Git or [build a separate graph](docs/graph-schema.en.md).
 
 </details>
 

@@ -1205,7 +1205,8 @@ def lease_liveness_problem(
                 "core.hooks.lease_liveness_problem.4",
                 "лиза {lease_id} принадлежит '{lease_holder}', а коммит делается из чекаута '{holder}' — "
                 "под чужой лизой работать нельзя: возьмите свою цель или попросите держателя освободить "
-                "эту (`sdd coord release`)",
+                "эту (`sdd coord release`). Проверьте каталог (`git rev-parse --show-toplevel`) "
+                "и держателя текущей сессии (`sdd coord status`, поле holder)",
                 lease_id=lease_id,
                 lease_holder=lease_holder,
                 holder=holder,

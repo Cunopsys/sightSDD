@@ -1,8 +1,8 @@
-# COORDINATION v0.11 — agent coordination contract
+# COORDINATION v0.12 — agent coordination contract
 
 [Русский](coordination-contract.md) · [English README](../README.md)
 
-> Status: draft · v0.11.
+> Status: draft · v0.12.
 > Reference backend: PostgreSQL (implemented in the coordination package). All other backends must pass `sdd test conformance`.
 
 ## 1. Purpose
@@ -25,6 +25,10 @@ claim(target, holder, ttl_s?, intent?, resources?, idempotency_key?,
                                                       footprint_source?, footprint_unjudged?, resources_warning? }
                                                   | { ok: false, held_by, intent, expires_at }
                                                   | { ok: false, blocked_by: [ { target, holder, overlap[] } ], hint }
+                                                  | { ok: false, target, reason: review_* }
+review(target, action?, cursor?, after?, executor?, branch?, ttl_s?, sha?, note?, idempotency_key?)
+                                                 -> { ok: true, target, state, cursor, ... }
+                                                  | { ok: false, target, reason: review_* }
 renew(lease_id, holder, ttl_s?, idempotency_key?)
                                                  -> { ok: true, expires_at } | { ok: false, reason: lost | unknown }
 release(lease_id, holder, outcome, note?, force?, by?, idempotency_key?)
@@ -189,7 +193,7 @@ See `SDD/AGENTS.md` for branching, merging and how to handle `lost`, `failed` or
 | k8s Lease | Liveness only (no server-side expiry) | `resourceVersion` CAS | Client convention | — | — | — |
 
 To add a backend, put a class in its own module under `sddcp/coord/` and implement
-`allocate/claim/renew/release/completed/clear_completed/settle_completed/abandon_completed/list/snapshot/changes/emit/gc/stats/has_release/done_lease_ids/targets_for_leases/purge_projects/init_schema/schema_version/check_schema`,
+`allocate/review/claim/renew/release/completed/clear_completed/settle_completed/abandon_completed/list/snapshot/changes/emit/gc/stats/has_release/done_lease_ids/targets_for_leases/purge_projects/init_schema/schema_version/check_schema`,
 plus `lease_by_id`, `lease_predecessors`, `release_fact`, `stale_projects` and the `mr_*` queue operations.
 Check the interface against `PostgresStore`. The `_retrying` decorator covers only a subset of the methods.
 Register the backend by DSN scheme in `open_store()` and verify that `sdd test conformance` passes.
@@ -202,3 +206,34 @@ to proceed on a version mismatch. For a contract change, bump the minor version 
 coordination service code. Clients check `coord_status().contract`. The daily collector run
 from `sdd integrate` enforces event retention (`[coord] events_retention_days`, default 30).
 Run `sdd coord gc` manually in projects without merges.
+
+## 9. Permission to start a dependent task
+
+Contract 0.12 supports independent review of A followed by permission to issue **one new lease for B**. Without a rule the usual chain applies. Before enabling review, upgrade all writing clients and the collector to contract 0.12. The database schema remains at 7. Older clients with direct database access can bypass this check. Holder IDs are trusted. The reviewer and executor must have distinct IDs and separate checkouts. Do not use the test setting `SDD_COORD_NO_LOCK`.
+
+Use two clones with the A → B dependency in `tasks.md` and check each holder using `sdd coord status`. The reviewer runs the Bash examples unless a step names the executor. Substitute the actual values. Use the returned `cursor` for the next change, starting at 0. Read the current version with `show`.
+
+```bash
+A='task:feat-demo#T-01'
+B='task:feat-demo#T-02'
+sdd coord review "$B" show
+sdd coord review "$B" require --cursor 0 --after "$A" --executor "$EXECUTOR" --branch next --ttl 3600
+```
+
+- The executor finishes A with `release --outcome done`. Check the lease and outcome in `changes`. On a clean branch named `next` from A, `ready` may list B in the executor's `chain_ready`. A direct claim on B remains blocked, even with `--resources`. The rule also blocks a whole-spec lease on `spec:feat-demo`. You cannot enable it with a live lease on B or the whole spec.
+- The reviewer fetches the Git object and checks its contents and full SHA. Acceptance requires a commit containing the dependency and exactly one `Lease:` trailer matching the executor's latest completed lease for A. The `completed` entry must still be present. A line in the message body, a trailer on an ancestor or a later commit without the trailer is insufficient.
+- For rework, run `sdd coord review "$B" return --cursor "$CUR" --sha "$SHA" --note 'rework'`. This closes the transition. A text remark alone leaves the rule unchanged. The executor fixes A under a new lease, finishes it and moves the starting branch to the new commit. Check the new object and record **two** decisions.
+
+```bash
+sdd coord review "$B" accept --cursor "$CUR" --sha "$SHA"
+# CUR_ACCEPT is the cursor returned by accept
+sdd coord review "$B" grant --cursor "$CUR_ACCEPT" --sha "$SHA"
+```
+
+The executor runs `sdd coord claim "$B"`. Under the project lock, a new claim verifies the holder, completion of A, current branch, HEAD, clean worktree and deadline according to the database clock. The Git status check has a three-second timeout and describes the checkout at read time. Avoid concurrent edits in that checkout. The check covers untracked files and changed submodules. Ignored files are excluded.
+
+Success consumes the grant (`used`). A resource conflict leaves it available. An existing lease stays valid. Claiming your own live lease renews it. Starting again after release or loss requires a new accept and grant. Replaying a key within 24 hours returns the saved response without issuing or renewing a lease. Check the live lease separately. To establish integration, verify the integrator's event, the task mark on the shared branch and commit ancestry, for example `git merge-base --is-ancestor "$SHA" origin/main` after fetching a history that preserves commits.
+
+Only the original reviewer may change an active rule, using its current cursor. `revoke` blocks a start. Expiry, return and revocation keep the rule in force. A separate `disable` on completion or cancellation restores autonomous operation. To change the terms, pause the executor during disable and reinstallation with the new cursor. In `changes`, the `chain_review` event cursor gives the new version and `payload.previous_cursor` gives the previous one. The latest state in `coord_project_state` survives event collection, including its cursor after disable. After a disconnect, read `show`. The `state` field reports the last decision and `expired` indicates expiry. Only `claim` checks all conditions.
+
+Refusal reasons start with `review_`. For `review_stale`, reread the decision. For `review_checkout`, check the branch, revision and worktree. For `review_completion`, proof of A's completion has changed or is missing. Check integration and leases. After confirming integration, the reviewer can explicitly end the rule. For new work on A, finish under a new lease and repeat review. A `review_corrupt` refusal blocks issuance until data is restored. MCP `review` uses the same actions and fields. Use `ttl_s` for `--ttl` and `idempotency_key` for `--key`.

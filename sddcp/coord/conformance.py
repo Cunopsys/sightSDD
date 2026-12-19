@@ -1,4 +1,4 @@
-"""`sdd test conformance` — тесты контракта COORDINATION (C1–C57), обязательны для любого бэкенда.
+"""`sdd test conformance` — тесты контракта COORDINATION (C1–C58), обязательны для любого бэкенда.
 
 Работают в изолированном проекте `conformance-<uuid>`. C6/C11/C13/C14 — чистая функция
 compute_ready на синтетической модели; C9 — деградация при недоступном DSN; C10 — lease-дисциплина;
@@ -2839,6 +2839,106 @@ def c56(dsn, project):
     )
 
 
+def c58(dsn, project):
+    """Два подключения, настоящие лизы и GC. Подменяем только Git, у него отдельная сквозная проверка."""
+    from unittest.mock import patch
+
+    from . import review
+
+    project += "-review"
+    a, b = "task:feat-demo#T-01", "task:feat-demo#T-02"
+    author, reviewer = make(dsn, project, "alice"), make(dsn, project, "bob")
+    sha = "a" * 40
+    store = reviewer.store
+
+    def change(action, cursor, actor="bob"):
+        return store.review(project, b, actor, action, cursor, a, "alice", "next", 3600, sha, "")
+
+    def start(key=None):
+        return author.store.claim(
+            project,
+            b,
+            "alice",
+            60,
+            idempotency_key=key,
+            footprint={"review_checkout": lambda s, r: (s, r) == (sha, "next")},
+        )
+
+    try:
+        version = change("require", 0)["cursor"]
+        first = author.claim(a, 60, resources=[])["lease_id"]
+        author.release(first, "done")
+        denied = [start(), author.claim("spec:feat-demo", 60, resources=[]), change("accept", version, "alice")]
+        version = change("return", version)["cursor"]
+        denied.extend([start(), change("grant", version)])
+        with (
+            patch.object(review, "dependency", return_value=True),
+            patch.object(review, "reviewed_lease", return_value=first),
+        ):
+            version = change("accept", version)["cursor"]
+        denied.append(start())
+        granted = change("grant", version)["cursor"]
+        denied.append(change("grant", version))
+        denied.append(author.store.claim(project, b, "alice", 60))
+        with patch.dict(os.environ, {"SDD_COORD_NO_LOCK": "1"}):
+            denied.append(start())
+        with store.conn.transaction():
+            store.conn.execute("UPDATE events SET ts=clock_timestamp()-interval '2 days' WHERE project=%s", (project,))
+        store.gc(project, 1)
+        preserved = change("show", 0)["cursor"] == granted and not author.list()
+        started = start("start")
+        version = change("show", 0)["cursor"]
+        revoked = change("revoke", version)["cursor"]
+        same = start()["lease_id"] == started["lease_id"]
+        author.release(started["lease_id"], "abandoned")
+        replay = start("start") == started and not author.list()
+        denied.append(start())
+        off = change("disable", revoked)["cursor"]
+        version = change("require", off)["cursor"]
+        denied.extend([change("grant", granted), start()])
+        with (
+            patch.object(review, "dependency", return_value=True),
+            patch.object(review, "reviewed_lease", return_value=first),
+        ):
+            version = change("accept", version)["cursor"]
+        change("grant", version)
+        current = author.claim(a, 60, resources=[])["lease_id"]
+        denied.append(start())
+        author.release(current, "done")
+        denied.append(start())
+        with (
+            patch.object(review, "dependency", return_value=True),
+            patch.object(review, "reviewed_lease", return_value=current),
+        ):
+            version = change("accept", change("show", 0)["cursor"])["cursor"]
+        change("grant", version)
+        with store.conn.transaction():
+            store.conn.execute(
+                "UPDATE coord_project_state SET value=(value::jsonb || jsonb_build_object('until',clock_timestamp()-interval '1 second'))::text "
+                "WHERE project=%s AND key=%s",
+                (project, "review:" + b),
+            )
+        expired = start()
+        denied.append(expired)
+        preserved = preserved and expired.get("reason") == "review_expired"
+        with store.conn.transaction():
+            store.conn.execute(
+                "UPDATE coord_project_state SET value='{' WHERE project=%s AND key=%s", (project, "review:" + b)
+            )
+        denied.append(start())
+        check(
+            tr(
+                "coord.conformance.c58",
+                "C58 независимое ревью и один старт B, сохранение при GC, повтор и смена лизы A",
+            ),
+            preserved and same and replay and not author.list() and all(v.get("ok") is False for v in denied),
+            f"preserved={preserved} same={same} replay={replay} denied={denied}",
+        )
+    finally:
+        author.store.close()
+        reviewer.store.close()
+
+
 def run(dsn: str | None = None) -> int:
     """Контракт гоняется по СТЕНДУ: аргумент → SDD_COORD_DSN → SDD_CONFORMANCE_DSN → стенд.
     `[coord] dsn` здесь не читается — иначе в проекте с командной координацией конформанс с его
@@ -2945,6 +3045,7 @@ def run(dsn: str | None = None) -> int:
         (54, lambda: c54(dsn, project)),
         (55, lambda: c55(dsn, project)),
         (57, lambda: c57(dsn, project)),
+        (58, lambda: c58(dsn, project)),
         (56, lambda: c56(dsn, project)),
     ]
     for i, step in numbered:

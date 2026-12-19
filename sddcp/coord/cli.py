@@ -304,6 +304,19 @@ def run(args) -> int:
                 not args.no_explain,
                 args.explain_limit,
             )
+        elif c == "review":
+            out = svc.review(
+                args.target,
+                args.action,
+                args.cursor,
+                args.after,
+                args.executor,
+                args.branch,
+                args.ttl,
+                args.sha,
+                args.note,
+                args.key,
+            )
         elif c == "claim":
             res = [r.strip() for r in args.resources.split(",") if r.strip()] or None
             out = claim_hints(
@@ -1203,7 +1216,7 @@ def register(sub) -> None:
         "coord",
         help=tr(
             "coord.cli.register.1",
-            "координация: ready | claim | renew | release | keepalive | run | list | changes | allocate | emit | status "
+            "координация: ready | review | claim | renew | release | keepalive | run | list | changes | allocate | emit | status "
             "| init | gc | purge | abandon-completed",
         ),
     )
@@ -1332,6 +1345,17 @@ def register(sub) -> None:
     x.add_argument("--limit", type=int, default=10)
     x.add_argument("--footprint", default="", choices=["", "dependents", "direct", "none"])
     x.add_argument("--no-explain", action="store_true", help=tr("coord.cli.register.22", "не возвращать excluded[]"))
+    from .review import ACTIONS
+
+    x = s.add_parser(
+        "review", help=tr("coord.cli.review", "проверить решение или изменить допуск на один старт задачи")
+    )
+    x.add_argument("target")
+    x.add_argument("action", choices=ACTIONS, nargs="?", default="show")
+    x.add_argument("--cursor", type=int, default=-1)
+    x.add_argument("--ttl", type=int, default=0)
+    for arg in ("after", "executor", "branch", "sha", "note", "key"):
+        x.add_argument("--" + arg, default="")
     x = s.add_parser("claim")
     x.add_argument("target")
     x.add_argument("--ttl", type=int, default=0)

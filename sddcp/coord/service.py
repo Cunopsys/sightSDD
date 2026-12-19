@@ -1526,6 +1526,46 @@ class CoordService:
             )
         )
 
+    def review(
+        self,
+        target: str,
+        action: str = "show",
+        cursor: int = -1,
+        after: str = "",
+        executor: str = "",
+        branch: str = "",
+        ttl_s: int = 0,
+        sha: str = "",
+        note: str = "",
+        idempotency_key: str = "",
+    ) -> dict:
+        from .review import TASK, dependency, refusal
+
+        if not TASK.fullmatch(target):
+            return refusal(target, "target")
+        if action != "show":
+            _refuse_indeterminate_identity(self.holder, "review")
+            if self._foreign_project():
+                return refusal(target, "project")
+        if action == "require":
+            _refuse_indeterminate_identity(executor, "review")
+            if not dependency(target, after, "HEAD"):
+                return refusal(target, "dependency")
+        return self.store.review(
+            self.project,
+            target,
+            self.holder,
+            action,
+            cursor,
+            after,
+            executor,
+            branch,
+            ttl_s,
+            sha,
+            note,
+            idempotency_key,
+        )
+
     def claim(
         self,
         target: str,
@@ -1630,6 +1670,16 @@ class CoordService:
                         value2=", ".join(declared) or "—",
                     )
                 )
+            registry = shared.get("registry")
+            if registry and (unknown := sorted(set(resources).difference(registry))):
+                notes.append(
+                    tr(
+                        "coord.service.claim.unregistered",
+                        "В общем реестре нет: {names}. Сверьте написание с SDD/specs/resources.md. "
+                        "Возможно, эти ресурсы добавляет текущая ветка.",
+                        names=", ".join(unknown),
+                    )
+                )
         # Расширение по зависимостям считает СЕРВИС (у него модель), сверяет store (у него транзакция
         # вставки). Полная модель в `claim` не возвращается: точечная модель общей истории уже
         # несёт реестр одним блобом, поэтому расширение считается без единого дополнительного чтения git.
@@ -1647,6 +1697,8 @@ class CoordService:
             ttl_s = self._ttl_for(target, model)
         # Откуда взялся след — в ДАННЫЕ, а не только в stderr: лиза переживает процесс, и сосед,
         # читающий события, вправе отличать выведенный след от заявленного.
+        from .review import checkout
+
         out = self.store.claim(
             self.project,
             target,
@@ -1657,6 +1709,7 @@ class CoordService:
             idempotency_key,
             footprint={
                 "expanded": expanded,
+                "review_checkout": checkout if not foreign and self._has_root() else None,
                 "source": "declared" if explicit else "derived",
                 "unjudged": unjudged,
                 # Расширение передаётся КАК ЗНАЧЕНИЕ, чтобы чужая сторона
@@ -2308,7 +2361,7 @@ class CoordService:
                 "holder_source": holder_source(),
                 "session_file": str(SESSION_FILE),
                 "root": str(sdd.ROOT),
-                "contract": "0.11",
+                "contract": "0.12",
                 "footprint_mode": footprint_mode(),
             }
         )

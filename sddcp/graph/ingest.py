@@ -22,12 +22,14 @@ import hashlib
 import os
 import posixpath
 import re
+import uuid
 from pathlib import Path
 
 from ..core import common as sdd
 from ..i18n import tr
 
 SCHEMA_VERSION = 1
+EMPTY_FINGERPRINT = hashlib.sha256().hexdigest()
 CORE_LABELS = {
     "KPI": "KPI",
     "PS": "Persona",
@@ -507,7 +509,16 @@ def _meta_props(db, name: str) -> dict:
     return {k: v for k, v in got.items() if v is not None}
 
 
-def write_graph(model: Model, resolved, host: str, port: int, name: str, password: str | None = None) -> None:
+def write_graph(
+    model: Model,
+    resolved,
+    host: str,
+    port: int,
+    name: str,
+    password: str | None = None,
+    *,
+    verified_fingerprint: str | None = None,
+) -> None:
     """Пересборка: строим `<name>__build`, затем GRAPH.COPY поверх (миллисекундное окно вместо секунд);
     без GRAPH.COPY — delete → rebuild с флагом Meta.building на время сборки."""
     from falkordb import FalkorDB
@@ -526,7 +537,7 @@ def write_graph(model: Model, resolved, host: str, port: int, name: str, passwor
         db.select_graph(build).delete()
     except Exception:
         pass
-    _fill_graph(db.select_graph(build), model, resolved, building=False)
+    _fill_graph(db.select_graph(build), model, resolved, verified_fingerprint)
     try:
         try:
             db.select_graph(name).delete()
@@ -550,10 +561,10 @@ def write_graph(model: Model, resolved, host: str, port: int, name: str, passwor
         flag = dict(keep)
         flag.update({"id": "_meta", "building": True})
         g.query("MERGE (m:Meta {id: '_meta'}) SET m = $props", {"props": flag})
-        _fill_graph(g, model, resolved, building=False)
+        _fill_graph(g, model, resolved, verified_fingerprint)
 
 
-def _fill_graph(g, model: Model, resolved, building: bool) -> None:
+def _fill_graph(g, model: Model, resolved, verified_fingerprint: str | None) -> None:
     by_label: dict[str, list[dict]] = {}
     for label, props in model.nodes.values():
         by_label.setdefault(label, []).append(props)
@@ -581,10 +592,16 @@ def _fill_graph(g, model: Model, resolved, building: bool) -> None:
             "props": {
                 "id": "_meta",
                 "schema_version": SCHEMA_VERSION,
-                "building": building,
+                "building": False,
                 "ingested_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
                 "root": str(model.root),
-                "fingerprint": sdd.fingerprint(model.root),
+                "fingerprint": verified_fingerprint or sdd.fingerprint(model.root),
+                # Прямой вызов без сверки совместим со старым графом, но не подтверждает покрытие.
+                **(
+                    {"build_id": uuid.uuid4().hex}
+                    if verified_fingerprint and verified_fingerprint != EMPTY_FINGERPRINT
+                    else {}
+                ),
             }
         },
     )
@@ -663,6 +680,7 @@ def ingest(
     if not sdd.exists(root / "AGENTS.md"):
         print(tr("graph.ingest.ingest.2", "SDD-корень не найден (SDD_ROOT)."))
         return 1
+    fingerprint = None if dry_run else sdd.fingerprint(root)
     model = Model(root, scope)
     resolved = model.build()
     if not quiet:
@@ -721,8 +739,11 @@ def ingest(
         return 1
     h, p, password = contour if contour else (host, port or sdd.STAND_GRAPH[1], None)
     host, port, name = host or h, port or p, name or sdd.project_name()
+    if fingerprint != sdd.fingerprint(root):
+        print(tr("graph.ingest.files_changed", "Файлы SDD изменились во время разбора. Граф не перезаписан."))
+        return 1
     try:
-        write_graph(model, resolved, host, port, name, password)
+        write_graph(model, resolved, host, port, name, password, verified_fingerprint=fingerprint)
     except Exception as exc:
         print(
             tr(

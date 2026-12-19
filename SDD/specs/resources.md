@@ -57,7 +57,7 @@ owner: {{OWNER}}
 | cmp:graph-ingest | sddcp/graph/ingest.py + snapshot.py + cli.py | детерминированный парсинг SDD → граф; snapshot | cmp:core-common, cmp:i18n | your-login | active |
 | cmp:graph-mcp | sddcp/graph/mcp.py | read-only MCP-тулы знаний (`sdd mcp graph`) | cmp:graph-ingest, db:falkordb, cmp:i18n | your-login | active |
 | cmp:coord-store | sddcp/coord/store.py + schema.sql | Postgres-бэкенд контракта COORDINATION | db:coord-postgres, cmp:i18n | your-login | active |
-| cmp:coord-service | sddcp/coord/service.py | контракт: allocate/claim/renew/release/changes/ready; расчёт кандидатов и excluded | cmp:coord-store, cmp:core-common, cmp:core-hooks, cmp:i18n | your-login | active |
+| cmp:coord-service | sddcp/coord/service.py + review.py | операции allocate, claim, renew, release, changes, ready и review, расчёт кандидатов и excluded, ревью SHA и допуск к старту задачи | cmp:coord-store, cmp:core-common, cmp:core-hooks, cmp:i18n | your-login | active |
 | cmp:coord-mcp | sddcp/coord/mcp.py + cli.py | MCP-тулы (`sdd mcp coord`) и CLI (`sdd coord`) | cmp:coord-service, cmp:i18n | your-login | active |
 | cmp:conformance | sddcp/coord/conformance.py + tests/e2e.sh | тесты контракта COORDINATION (актуальный набор — docstring conformance.py), e2e двух агентов и двух worktree | cmp:coord-service, cmp:i18n | your-login | active |
 | cmp:coord-queue | sddcp/coord/worker.py + queue_cli.py | воркер очереди влития: rebase → гейты → fast-forward, CLI `sdd queue` | cmp:coord-service, cmp:core-gates, cmp:core-taskcmd, cmp:i18n | your-login | active |

@@ -12,6 +12,7 @@ import re
 from ..core import common as sdd
 from ..i18n import tr
 from ..i18n.mcp import Tools
+from .ingest import EMPTY_FINGERPRINT, SCHEMA_VERSION
 
 try:  # mcp >= 2.0
     from mcp.server import MCPServer as _Server
@@ -88,6 +89,8 @@ def guarded(fn):
     def wrapper(*a, **kw):
         _trace_graph_call(fn.__name__)
         invalidate_names()  # перед КАЖДЫМ инструментом: через эту обёртку проходят все
+        if fn.__name__ in {"impact", "why", "trace"}:
+            return _covered_answer(fn, *a, **kw)
         try:
             out = fn(*a, **kw)
         except GraphUnavailable as exc:
@@ -131,19 +134,37 @@ def freshness(out: dict) -> dict:
     """
     if "stale" in out or "error" in out:
         return {}
+    return _freshness(_metadata(), _fingerprint())
+
+
+def _metadata() -> dict | None:
     try:
-        meta = q("MATCH (m:Meta {id: '_meta'}) RETURN m")
+        rows = q("MATCH (m:Meta {id: '_meta'}) RETURN m")
+        return rows[0][0] if len(rows) == 1 and isinstance(rows[0][0], dict) else {}
     except Exception:
+        return None
+
+
+def _fingerprint() -> str | None:
+    try:
+        if (sdd.ROOT / "AGENTS.md").exists():
+            return sdd.fingerprint(sdd.ROOT)
+    except OSError:
+        pass
+    return None
+
+
+def _freshness(meta: dict | None, fingerprint: str | None) -> dict:
+    if meta is None:
         return {"stale": "unknown", "note": tr("graph.mcp.freshness.1", "не удалось прочитать метаданные графа")}
     if not meta:
         return {
             "stale": "unknown",
             "note": tr("graph.mcp.freshness.2", "нет метаданных снимка графа — sdd graph ingest"),
         }
-    m = meta[0][0]
-    fresh = {"ingested_at": m.get("ingested_at")}
-    if (sdd.ROOT / "AGENTS.md").exists():
-        fresh["stale"] = sdd.fingerprint(sdd.ROOT) != m.get("fingerprint")
+    fresh = {"ingested_at": meta.get("ingested_at")}
+    if fingerprint:
+        fresh["stale"] = fingerprint != meta.get("fingerprint")
         if fresh["stale"]:
             fresh["note"] = tr(
                 "graph.mcp.freshness.3", "граф старше файлов SDD — ответ может не совпадать с main: sdd graph ingest"
@@ -153,9 +174,87 @@ def freshness(out: dict) -> dict:
     return fresh
 
 
+def _limitation(meta: dict | None, requested: str | None) -> str | None:
+    """Проверка возможного совпадения. На заведомо ином графе второй обход файлов не нужен."""
+    if not meta:
+        return "metadata_unavailable"
+    if meta.get("building"):
+        return "building"
+    if not requested:
+        return "files_unavailable"
+    if requested == EMPTY_FINGERPRINT:
+        return "empty_fingerprint"
+    if meta.get("fingerprint") != requested:
+        return "fingerprint_mismatch"
+    if (
+        not re.fullmatch(r"[a-f0-9]{32}", str(meta.get("build_id")))
+        or not meta.get("ingested_at")
+        or meta.get("building") is not False
+        or meta.get("schema_version") != SCHEMA_VERSION
+    ):
+        return "unverified_build"
+    if (sdd.REPO / ".git").exists():
+        unresolved = sdd._git_out(["ls-files", "-u", "--", "."], cwd=sdd.ROOT)
+        if unresolved is None:
+            return "git_unavailable"
+        if unresolved:
+            return "git_conflict"
+    return "files_changed" if requested != _fingerprint() else None
+
+
+def _covered_answer(fn, *args, **kwargs) -> dict:
+    """Сверяем одну сборку по обе стороны серии запросов, включая пустой ответ."""
+    requested = _fingerprint()
+    before = _metadata()
+    try:
+        answer = fn(*args, **kwargs)
+    except GraphUnavailable as exc:
+        answer, meta, reason = {"error": str(exc)}, None, "graph_unavailable"
+    except Exception:
+        # При замене графа часть строк или имён свойств может уже принадлежать другой схеме.
+        answer = {"error": tr("graph.mcp.query_failed", "Не удалось прочитать ответ графа целиком.")}
+        meta, reason = None, "query_failed"
+    else:
+        meta = _metadata()
+        if before != meta:
+            meta, reason = None, "build_changed"
+        else:
+            reason = _limitation(meta, requested)
+    fresh = _freshness(meta, requested)
+    if reason:
+        unknown = tr(
+            "graph.mcp.unknown",
+            "Связи рабочей копии неизвестны ({reason}). Проверьте файлы или соберите отдельный граф.",
+            reason=reason,
+        )
+        if reason in {"files_changed", "building", "git_conflict", "git_unavailable", "empty_fingerprint"}:
+            fresh["stale"] = "unknown"
+        if fresh["stale"] is not False:
+            fresh["note"] = unknown
+        if "error" in answer and reason not in {"graph_unavailable", "query_failed"}:
+            answer["error"] = (
+                tr(
+                    "graph.mcp.snapshot_only",
+                    "Связи рабочей копии неизвестны. Только в снимке — {message}",
+                    message=answer["error"],
+                )
+                if reason == "unverified_build"
+                else unknown
+            )
+    coverage = {
+        "source": getattr(_graph, "name", None) or sdd.project_name(),
+        "requested_fingerprint": requested,
+        "read_fingerprint": (meta or {}).get("fingerprint"),
+        "build_id": (meta or {}).get("build_id"),
+        "complete": reason is None,
+        "reason": reason,
+    }
+    return {**answer, **fresh, "coverage": coverage}
+
+
 def _not_found(message: str, **details) -> dict:
     """Запрос выполнен успешно, но искомого узла или связи в снимке нет."""
-    return {"error": message, **details, **freshness(details)}
+    return {"error": message, **details}
 
 
 def to_py(v):

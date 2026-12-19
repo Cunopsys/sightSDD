@@ -559,6 +559,21 @@ class PostgresStore:
 
             return self._idem(namespace, idempotency_key, "allocate", do)
 
+    def review(self, project, target, holder, action, cursor, after, executor, branch, ttl_s, sha, note, key=None):
+        from .review import transition
+
+        self._ensure()
+
+        def do():
+            return transition(self, project, target, holder, action, cursor, after, executor, branch, ttl_s, sha, note)
+
+        if action == "show":
+            with self._read():
+                return do()
+        with self.conn.transaction():
+            self._lock(project)
+            return self._idem(project, key, "review", do)
+
     def claim(
         self,
         project: str,
@@ -622,6 +637,11 @@ class PostgresStore:
                     )
                 if conflict is not None and conflict.get("ok") is False:
                     return {**conflict, "target": target}
+                from .review import admission, refusal, save
+
+                denied, grant = admission(self.conn, project, target, holder, facts.get("review_checkout"))
+                if denied:
+                    return denied
                 # GC can reap the row before a task is reclaimed. Look at the last
                 # transition across *all* holders, never past another claim or release.
                 if not expired_rows and target.startswith(("task:", "spec:")):
@@ -634,11 +654,13 @@ class PostgresStore:
                     if last and last["kind"] == "expired":
                         expired_rows.append(last)
                 prev_lease_id = prev_lease_from(expired_rows, holder)
+                until = grant["until"] if grant else None
                 row = self.conn.execute(
                     "INSERT INTO leases (project, target, lease_id, holder, intent, resources, expires_at) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, clock_timestamp() + make_interval(secs => %s)) "
+                    "SELECT %s, %s, %s, %s, %s, %s, clock_timestamp() + make_interval(secs => %s) "
+                    "WHERE clock_timestamp() < COALESCE(%s::timestamptz, 'infinity') "
                     "ON CONFLICT (project, target) DO NOTHING RETURNING lease_id, expires_at",
-                    (project, target, uuid.uuid4(), holder, intent, resources or [], ttl_s),
+                    (project, target, uuid.uuid4(), holder, intent, resources or [], ttl_s, until),
                 ).fetchone()
                 if row:
                     response = {
@@ -673,7 +695,11 @@ class PostgresStore:
                         # принудительный переезд всех участников. Payload по контракту свободной формы.
                         payload["prev_lease_id"] = prev_lease_id
                     self._event(project, "claimed", target, holder, payload)
+                    if grant:
+                        save(self, {**grant, "state": "used", "started_lease": response["lease_id"]}, holder)
                     return response
+                if grant:
+                    return refusal(target, "expired")
                 cur = self.conn.execute(
                     "SELECT lease_id, holder, intent, expires_at FROM leases WHERE project = %s AND target = %s",
                     (project, target),
@@ -682,9 +708,12 @@ class PostgresStore:
                     upd = self.conn.execute(
                         "UPDATE leases SET expires_at = clock_timestamp() + make_interval(secs => %s), "
                         "renewed_at = clock_timestamp() WHERE project = %s AND target = %s "
+                        "AND (%s OR expires_at>clock_timestamp()) "
                         "RETURNING lease_id, expires_at",
-                        (ttl_s, project, target),
+                        (ttl_s, project, target, grant is None),
                     ).fetchone()
+                    if not upd:
+                        return refusal(target, "lease_expired")
                     return {
                         "ok": True,
                         "lease_id": str(upd["lease_id"]),
@@ -1209,6 +1238,7 @@ class PostgresStore:
     # заявки порождает только смена состояния в БД, иначе поддельный `mr_merged` утверждал бы влитие,
     # которого не было, и переход проверялся бы текстом, а не состоянием.
     LIFECYCLE_KINDS = (
+        "chain_review",
         "claimed",
         "released",
         "expired",
@@ -1829,6 +1859,7 @@ def _retrying(fn):
 
 
 for _name in (
+    "review",
     "allocate",
     "claim",
     "renew",
