@@ -6,9 +6,19 @@
 
 [Download the latest release](https://github.com/Cunopsys/sightSDD/releases/latest) · [Try the interactive example](https://cunopsys.github.io/sightSDD/#demo) · [Compare editions](https://cunopsys.github.io/sightSDD/#choose)
 
-**Your agent finished a task. Can it start the next one?** With review required for a pair of tasks, the sightSDD coordination service blocks claims on the second task until an independent reviewer accepts the exact commit and separately authorizes the next task. Another agent can review the work.
+## From a requirement to a verified result
 
-`sdd` creates and checks specs. Git keeps requirements, tasks and test results together. With access to the right tools, agents using cloud or local models can share a repository. Prefer a text editor? Try the [Markdown templates](https://github.com/Cunopsys/sightSDD-templates).
+**Know why it changed. See what it affects. Verify what was delivered.**
+
+sightSDD connects requirements, architectural decisions, tasks, commits and test results in Git. Use it on your own, with a team or with several AI agents working in parallel.
+
+- **Trace a change.** Link requirements to tasks. Check test records and review decisions to see which commit was tested and who accepted the work.
+- **Assess the impact.** Before changing a component, use the dependency graph to find related specs, open tasks and design decisions.
+- **Coordinate work.** List the modules each task needs. The coordination service checks whether someone else has already reserved them.
+- **Set review rules.** For a pair of dependent tasks, you can require an independent reviewer to accept the exact commit and separately authorize the next task before an agent can claim it.
+- **Hand off work.** A new teammate or agent can pick up from the recorded decisions, checks and open questions.
+
+The `sdd` CLI creates and checks specs. Use cloud or local models with access to the tools. To start with Git and a text editor, try the [Markdown templates](https://github.com/Cunopsys/sightSDD-templates).
 
 ## Example request
 
