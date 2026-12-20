@@ -12,7 +12,7 @@ from collections import Counter
 from ..i18n import tr
 from . import common as sdd
 from .hooks import GitError, GitMissing, git
-from .validate import cat_file_batch, gate_commit_record
+from .validate import approval_records_text, cat_file_batch, drift_of_record, gate_commit_record
 
 
 class TraceError(ValueError):
@@ -123,20 +123,25 @@ def _documents(commit: str, spec: str):
     directory = f"{sdd.sdd_prefix()}specs/{spec}/"
     main = "spec.md" if spec.startswith("quick-") else "requirements.md"
     paths = [directory + name for name in (main, "tasks.md", "journal.md", "plan.md")]
-    keys = [f"{commit}:{path}" for path in [*paths, "sdd.toml"]]
+    approval_path = f"{sdd.sdd_prefix()}approvals/{spec}.md"
+    keys = [f"{commit}:{path}" for path in [*paths, "sdd.toml", approval_path]]
     data = cat_file_batch(keys, str(sdd.REPO))
     if not all(key in data for key in keys):
         raise TraceError("unreadable_tree")
-    doc, tasks, journal, plan, config = (data[key] or "" for key in keys)
+    doc, tasks, journal, plan, config, approvals = (data[key] or "" for key in keys)
     fm = sdd.parse_front_matter(doc) or {}
     if not doc or fm.get("id", spec) != spec:
         raise TraceError("unknown_spec")
     project = _project(config)
     plan_fm = fm if main == "spec.md" else sdd.parse_front_matter(plan) or {}
-    return paths, doc, tasks, journal, fm, plan_fm, project
+    try:
+        local = sdd.parse_config_text(config).get("gates", {}).get("mode", "approvals") == "approvals"
+    except (AttributeError, ValueError):
+        local = False
+    return paths, doc, tasks, journal, fm, plan_fm, project, approvals if local else ""
 
 
-def _links(key, paths, doc, text, plan, gaps):
+def _index(paths, doc, text, gaps):
     requirements = {}
     for number, line in enumerate(sdd.quoted_mask(doc).splitlines(), 1):
         cells = sdd.table_cells(line)
@@ -153,6 +158,11 @@ def _links(key, paths, doc, text, plan, gaps):
         gaps.append("task_markup")
     if len({t["id"] for t in tasks}) != len(tasks):
         raise TraceError("ambiguous_task")
+    return requirements, tasks
+
+
+def _links(key, paths, index, plan, gaps):
+    requirements, tasks = index
     task_query = key.startswith("T-")
     if not task_query and key not in requirements:
         raise TraceError("unknown_requirement")
@@ -242,6 +252,7 @@ def _evidence(journal, path, history, integrations, gaps):
             recorded=short,
             sha=sha,
             scope="spec",
+            relation="spec",
             difference=history.difference(sha, history.commit, path),
         )
         if sha:
@@ -273,62 +284,102 @@ _SCOPE = re.compile(
 )
 
 
-def _scoped_records(journal, history, spec, project, uid, requirements, tasks, gaps):
-    """Only explicit labels on a test run with a verifiable task/requirement pair."""
-    verified = {}
-    for index, record in sdd.evidence_records(journal):
+def _pairs(index, plan):
+    requirements, tasks = index
+    ids = {task["id"] for task in tasks}
+    return {
+        (task["id"], req)
+        for task in tasks
+        if (task["resources"] or sdd.list_tokens(plan.get("resources")))
+        and set(task["reqs"]) <= requirements.keys()
+        and set(task["deps"]) <= ids
+        for req in task["reqs"]
+    }
+
+
+def batch_pairs(spec, sha):
+    """Проверяем локальные пары в коммите прогона без обхода истории для каждой строки."""
+    paths, doc, text, _, fm, plan, project, _ = _documents(sha, spec)
+    errors = []
+    index = _index(paths, doc, text, errors)
+    return _pairs(index, plan) if project and fm.get("uid") and not errors else set()
+
+
+def _verified_pairs(sha, spec, project, uid):
+    try:
+        paths, doc, text, _, fm, plan, other, _ = _documents(sha, spec)
+        errors = []
+        index = _index(paths, doc, text, errors)
+        if not errors and project == other and uid == fm.get("uid"):
+            return _pairs(index, plan)
+    except TraceError:
+        pass
+    return set()
+
+
+def _scope_tests(rows, journal, history, spec, project, uid, pairs, selected, gaps):
+    """Проверяем пару на обеих ревизиях до отбора по цели. Чужие связи не участвуют в покрытии."""
+    verified = {history.commit: pairs}
+    for row, (_, record) in zip(rows, sdd.evidence_records(journal), strict=True):
         detail = record["detail"]
-        label = _SCOPE.match(detail)
         if "trace[" not in detail:
             continue
+        row.update(scope="unresolved", relation="unresolved")
+        label = _SCOPE.match(detail)
+        sha = row["sha"]
         if (
             not label
             or not sdd.EVIDENCE_RUN_RE.match(detail)
             or detail.count("trace[") != 1
             or record["suite"] == "review"
+            or not sha
+            or not project
+            or not uid
         ):
             gaps.append("unverified_label")
             continue
-        task, req = label["task"], label["req"]
-        if not any(t["id"] == task for t in tasks) or req not in {r["id"] for r in requirements}:
-            continue
-        sha = history.lookup(record["sha"])
-        matches = any(t["id"] == task and req in t["reqs"] for t in tasks)
-        key = (sha, task, req)
-        if key not in verified:
-            verified[key] = False
-            if sha and project and uid and matches:
-                try:
-                    paths, doc, text, _, fm, plan, other = _documents(sha, spec)
-                    errors = []
-                    reqs, selected = _links(task, paths, doc, text, plan, errors)
-                    verified[key] = (
-                        other == project
-                        and uid == fm.get("uid")
-                        and not errors
-                        and any(r["id"] == req for r in reqs)
-                        and selected[0]["id"] == task
-                    )
-                except TraceError:
-                    pass
-        if not verified[key]:
+        pair = label["task"], label["req"]
+        if pair not in pairs:
             gaps.append("unverified_label")
             continue
-        yield index + 1, {k: v for k, v in label.groupdict().items() if v is not None}
-
-
-def _scope_tests(rows, journal, history, spec, project, uid, requirements, tasks, gaps):
-    explicit = {i + 1 for i, r in sdd.evidence_records(journal) if "trace[" in r["detail"]}
-    if not explicit:
-        return
-    by_line = {entry["line"]: entry for entry in rows}
-    labels = dict(_scoped_records(journal, history, spec, project, uid, requirements, tasks, gaps))
-    for line in explicit - labels.keys():
-        by_line[line]["scope"] = "unresolved"
-    for line, fields in labels.items():
-        by_line[line].update(fields, scope="test")
-    if labels:
+        if sha not in verified:
+            verified[sha] = _verified_pairs(sha, spec, project, uid)
+        if pair not in verified[sha]:
+            gaps.append("unverified_label")
+            continue
+        if pair not in selected:
+            row.update(relation="other", other_task=pair[0], other_req=pair[1])
+            continue
+        row.update({k: v for k, v in label.groupdict().items() if v is not None}, scope="test", relation="direct")
+    if any(row["relation"] == "direct" for row in rows):
         gaps.remove("no_explicit_test_link")
+
+
+def _local_approval(text, key, doc, status, spec, gaps):
+    if not text or status not in ("approved", "done"):
+        return None
+    gate = "gate4" if status == "done" else "gate2"
+    # Повреждённая шапка не должна отдавать хеш предыдущему согласовавшему.
+    blocks = re.split(r"(?m)(?=^##\s)", text)
+    block = next((b for b in reversed(blocks) if re.match(rf"^##\s+{gate}\b", b)), None)
+    if not block:
+        return None
+    records = approval_records_text(block)
+    hashes = [
+        line for line in block.splitlines() if line.strip().startswith("sha256 ") and line.strip().endswith(" " + key)
+    ]
+    if (
+        len(records) != 1
+        or len(hashes) != 1
+        or not records[0]["by"].strip()
+        or sdd.PLACEHOLDER_RE.search(records[0]["by"])
+        or key not in records[0]["hashes"]
+        or drift_of_record(records[0], key, doc)
+    ):
+        gaps.append("approval_mismatch")
+        return None
+    record = records[0]
+    return dict(gate=gate, by=record["by"], at=record["at"], source=f"{sdd.sdd_prefix()}approvals/{spec}.md")
 
 
 def _journal_decisions(journal, path, spec, requirements, gaps, history):
@@ -370,9 +421,10 @@ def _journal_decisions(journal, path, spec, requirements, gaps, history):
 
 def _snapshot(spec, key, commit):
     target = spec + "#" + key
-    paths, doc, text, journal, fm, plan, project = _documents(commit, spec)
+    paths, doc, text, journal, fm, plan, project, approvals = _documents(commit, spec)
     gaps = []
-    requirements, tasks = _links(key, paths, doc, text, plan, gaps)
+    index = _index(paths, doc, text, gaps)
+    requirements, tasks = _links(key, paths, index, plan, gaps)
     history = History(commit, spec)
     origins = sdd.list_tokens(fm.get("origin"))
     for missing, reason in [
@@ -387,7 +439,9 @@ def _snapshot(spec, key, commit):
             gaps.append(reason)
     integrations = _integrations(journal, paths[2], history, spec, tasks, gaps)
     evidence = _evidence(journal, paths[2], history, integrations, gaps)
-    _scope_tests(evidence, journal, history, spec, project, fm.get("uid"), requirements, tasks, gaps)
+    selected = {(t["id"], r["id"]) for t in tasks for r in requirements if r["id"] in t["reqs"]}
+    pairs = set() if "task_markup" in gaps else _pairs(index, plan)
+    _scope_tests(evidence, journal, history, spec, project, fm.get("uid"), pairs, selected, gaps)
     status = fm.get("status")
     transition = (
         gate_commit_record(paths[0].removeprefix(sdd.sdd_prefix()), commit)
@@ -410,6 +464,7 @@ def _snapshot(spec, key, commit):
         source=paths[0],
         status=status,
         status_transition=transition,
+        local_approval=_local_approval(approvals, paths[0].removeprefix(sdd.sdd_prefix()), doc, status, spec, gaps),
         remarks=_journal_decisions(journal, paths[2], spec, requirements, gaps, history),
         origins=origins,
         requirements=requirements,
@@ -471,7 +526,16 @@ def _comparison(current, history, old_commit):
         "files": files,
         "previous": {
             k: old[k]
-            for k in ("tasks", "requirements", "evidence", "remarks", "integrations", "status_transition", "gaps")
+            for k in (
+                "tasks",
+                "requirements",
+                "evidence",
+                "remarks",
+                "integrations",
+                "status_transition",
+                "local_approval",
+                "gaps",
+            )
         },
         "recheck_tasks": sorted(impacted) if revisit else [],
         "test_scope": "recheck" if revisit else "unchanged_content",
@@ -743,6 +807,7 @@ def explain(code: str) -> str:
         "integration_mark_conflict": tr(
             "trace.reason.integration_mark_conflict", "отметка задачи расходится с журналом"
         ),
+        "approval_mismatch": tr("trace.approval_mismatch", "запись согласования не подтверждает текущий документ"),
         "unresolved_evidence_commit": tr("trace.reason.unresolved_evidence_commit", "ревизия прогона не установлена"),
         "no_evidence": tr("trace.reason.no_evidence", "нет записей проверок"),
         "unknown_project": tr("trace.reason.unknown_project", "проект не указан"),
@@ -788,12 +853,23 @@ def render(report: dict) -> str:
         section(tr("trace.dependents", "  Зависимые задачи"), task["dependents"])
     section(tr("trace.changes", "Коммиты спецификации"), [r["commit"][:10] for r in report["changes"]])
     lines.append(tr("trace.evidence", "Журнал спецификации. Запись сама по себе не подтверждает запуск теста."))
-    for entry in report["evidence"]:
+
+    def priority(entry):
+        if entry["relation"] != "direct":
+            return {"unresolved": 2, "spec": 3, "other": 4}[entry["relation"]]
+        passed, _, total = entry["result"].partition("/")
+        return int(not total or passed == total)
+
+    for entry in sorted(report["evidence"], key=priority):
         sha = entry["sha"] or "?"
         lines.append(
             f"  {entry['suite']} {entry['result']} @{sha[:10]}  {explain(entry['difference'])}  {entry['who']}  {entry['source']}:{entry['line']}"
         )
-        if entry["scope"] == "unresolved":
+        if entry["relation"] == "other":
+            lines.append(
+                tr("trace.other", "    Другая связь {task} → {req}", task=entry["other_task"], req=entry["other_req"])
+            )
+        elif entry["relation"] == "unresolved":
             lines.append(tr("trace.scope_unknown", "    Область записи не установлена для этого запроса"))
         if entry.get("test"):
             lines.append(f"    {entry['task']}  {entry['req']}  {entry['test']}")
@@ -811,7 +887,25 @@ def render(report: dict) -> str:
             )
     transition = report["status_transition"]
     if transition:
-        lines.append(f"{transition['gate']}  @{transition['commit'][:10]}  {transition['by']}")
+        lines.append(
+            tr(
+                "trace.author",
+                "Автор коммита {gate} @{sha} · {who}",
+                gate=transition["gate"],
+                sha=transition["commit"][:10],
+                who=transition["by"],
+            )
+        )
+    if approval := report.get("local_approval"):
+        lines.append(
+            tr(
+                "trace.approver",
+                "Согласование {gate} · {who} · {source}",
+                gate=approval["gate"],
+                who=approval["by"],
+                source=approval["source"],
+            )
+        )
     for item in report["remarks"]:
         label = tr("trace.remark", "Решение по замечанию")
         lines.append(f"{label}  {item['id']}  {item['state']}  {item['by']}  {item['source']}:{item['line']}")

@@ -1311,28 +1311,56 @@ def _journal_who() -> str:
         return "unknown"
 
 
-def write_evidence(spec_id: str, run: str, who: str | None = None) -> dict:
+def write_evidence(spec_id: str, run: str | list[str], who: str | None = None) -> dict:
     """`sdd task evidence <spec-id> "<suite> <результат> [детали]"` — строка прогона в journal.md автора:
     `- <ts> | <кто> | evidence | <run> <дата>`. `who` по умолчанию — имя агента
     сессии (`.sdd/agent`), иначе git user.name. Строка нужна для gate4: см. `approve.evidence_problem`."""
     import datetime
 
-    run = " ".join((run or "").split())
-    if not run:
-        return {"error": tr("core.taskcmd.write_evidence.1", "нужен текст прогона, например: e2e 101/101")}
-    if not sdd.parse_evidence(f"- 2026-01-01 00:00 | x | evidence | {run} 2026-01-01\n"):
-        return {
-            "error": tr(
-                "core.taskcmd.write_evidence.2",
-                "'{run}' не распознаётся как прогон: ожидается <suite> <результат>, suite ∈ {value2} (например: e2e "
-                "101/101)",
-                run=run,
-                value2=sdd.suite_set_text(),
-            )
-        }  # набор — одно место
+    batch = isinstance(run, list)
+    runs = [" ".join((item or "").split()) for item in (run if batch else [run])]
+    if batch and (
+        not runs or not who or not who.strip() or sdd.PLACEHOLDER_RE.search(who) or not sdd.parse_spec_id(spec_id)
+    ):
+        return {"error": tr("batch.input", "нужны идентификатор спецификации, непустой пакет и автор --who")}
+    for run in runs:
+        if not run:
+            return {"error": tr("core.taskcmd.write_evidence.1", "нужен текст прогона, например: e2e 101/101")}
+        if not sdd.parse_evidence(f"- 2026-01-01 00:00 | x | evidence | {run} 2026-01-01\n"):
+            return {
+                "error": tr(
+                    "core.taskcmd.write_evidence.2",
+                    "'{run}' не распознаётся как прогон: ожидается <suite> <результат>, suite ∈ {value2} (например: e2e "
+                    "101/101)",
+                    run=run,
+                    value2=sdd.suite_set_text(),
+                )
+            }  # набор — одно место
     who = who or _journal_who()
     now = datetime.datetime.now()
     sha = head_sha()  # коммит прогона пишет команда, а не агент
+    if batch:
+        from . import trace
+
+        try:
+            pairs = trace.batch_pairs(spec_id, trace.resolve(sha))
+        except trace.TraceError:
+            pairs = set()
+        for number, item in enumerate(runs, 1):
+            label = trace._SCOPE.fullmatch(item)
+            if (
+                not label
+                or not sdd.EVIDENCE_RUN_RE.match(item)
+                or item.split()[0] == "review"
+                or (label["task"], label["req"]) not in pairs
+            ):
+                return {
+                    "error": tr(
+                        "batch.invalid",
+                        "строка {number}: проверьте результат, метку и связь задачи с требованием в HEAD",
+                        number=number,
+                    )
+                }
     # Отпечаток кода спеки по рабочему дереву — тому, что читал прогон, включая незакоммиченное; токен стоит перед
     # штампом, и перенос (`amend_evidence_sha`) и приёмка сверяют с ним код. Не снят — строка без токена и
     # предупреждение: переносить такую строку будет нельзя.
@@ -1343,18 +1371,23 @@ def write_evidence(spec_id: str, run: str, who: str | None = None) -> dict:
     )
     token = doc_text("core.taskcmd.write_evidence.4", " код:{fp}", fp=fp["fp"]) if "fp" in fp else ""
     try:  # голова — одним сборщиком, тело — под стражем позиции
-        line = sdd.journal_record(
-            who,
-            "evidence",
-            f"{run} {now.strftime('%Y-%m-%d')}{token}" + (f" @{sha}" if sha else ""),
-            stamp=now.strftime("%Y-%m-%d %H:%M"),
-        )
-        path = journal_append(spec_id, line)
+        if batch and ("fp" not in fp or head_sha() != sha):
+            return {"error": tr("batch.revision", "не удалось подтвердить одну ревизию и отпечаток для пакета")}
+        lines = [
+            sdd.journal_record(
+                who,
+                "evidence",
+                f"{run} {now.strftime('%Y-%m-%d')}{token}" + (f" @{sha}" if sha else ""),
+                stamp=now.strftime("%Y-%m-%d %H:%M"),
+            )
+            for run in runs
+        ]
+        path = journal_append(spec_id, lines if batch else lines[0])
     except sdd.JournalLineRefused as exc:  # труба в --who или голова записи в деталях — отказ с причиной
         return {"error": str(exc)}
     if path is None:
         return {"error": tr("core.taskcmd.write_evidence.5", "спека specs/{spec_id} не найдена", spec_id=spec_id)}
-    out = {"ok": True, "spec": spec_id, "line": line, "file": path}
+    out = {"ok": True, "spec": spec_id, "line": "\n".join(lines), "file": path}
     if "fp" in fp:
         out["fingerprint"] = {"fp": fp["fp"], "files": len(fp["files"]), "uncommitted": fp["uncommitted"]}
     else:
@@ -1365,7 +1398,7 @@ def write_evidence(spec_id: str, run: str, who: str | None = None) -> dict:
         )
     # Записать красный прогон — законно и нужно; но о последствии автор узнаёт В МОМЕНТ записи, а не на
     # гейте. Поэтому предупреждение, а не отказ: строка уже в журнале.
-    warn = _red_run_warning(run)
+    warn = "\n".join(filter(None, map(_red_run_warning, runs)))
     if warn:
         out["warning"] = warn
     return out
@@ -1453,6 +1486,10 @@ def _trace_evidence_refusal(rule: str) -> None:
 
 def run_evidence(args) -> int:
     sdd.setup_stdout()
+    batch = getattr(args, "batch", None)
+    if batch is not None and (args.run or args.amend_sha or not args.who.strip()):
+        print(tr("batch.flags", "[ERROR] --batch требует --who и несовместим с одиночным результатом и --amend-sha"))
+        return 2
     bad = incompatible_flags("evidence", args)
     if bad:
         print(
@@ -1474,6 +1511,12 @@ def run_evidence(args) -> int:
             return 1
         print(f"{out.get('file', spec_id)}: {out['line']}" + (f"  ({out['note']})" if out.get("note") else ""))
         return 0
+    if batch is not None:
+        try:
+            args.run = Path(batch).read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeError):
+            print(tr("batch.read", "[ERROR] не удалось прочитать файл пакета в UTF-8"))
+            return 1
     if not args.run:
         print(
             tr(
@@ -1962,6 +2005,11 @@ def register(sub) -> None:
             "core.taskcmd.register.5",
             "переписать @sha ПОСЛЕДНЕЙ строки прогона на текущий HEAD (после последнего коммита кода)",
         ),
+    )
+    e.add_argument(
+        "--batch",
+        metavar="FILE",
+        help=tr("batch.help", "файл UTF-8 с результатами и метками trace, по одному на строку. Укажите --who"),
     )
     e.set_defaults(func=run_evidence)
     d = s.add_parser("done")
@@ -2921,7 +2969,7 @@ def journal_line_checked(line: str) -> str:
     return folded
 
 
-def journal_append(spec_id: str, line: str, *, at: int | None = None) -> str | None:
+def journal_append(spec_id: str, line: str | list[str], *, at: int | None = None) -> str | None:
     """ЕДИНСТВЕННЫЙ писатель строк journal.md, кроме строк коммитов `journal_sync`: строка прогона
     (`evidence`), исход замечания (`remark`), обход (`approve` `process`), итог `integrate` — все через него, одним
     санитайзером и одним стражем (`journal_line_checked`). `at` — номер строки, которую строка ЗАМЕНЯЕТ на месте
@@ -2931,7 +2979,7 @@ def journal_append(spec_id: str, line: str, *, at: int | None = None) -> str | N
     d = sdd.SPECS_DIR / spec_id
     if not d.is_dir():
         return None
-    line = journal_line_checked(line)
+    pending = [journal_line_checked(item) for item in (line if isinstance(line, list) else [line])]
     journal = d / "journal.md"
     text = sdd.norm(sdd.read_text(journal)) if journal.exists() else journal_header().format(ref=spec_id)
     if at is not None:
@@ -2946,12 +2994,26 @@ def journal_append(spec_id: str, line: str, *, at: int | None = None) -> str | N
                     len=len(lines),
                 )
             )
-        lines[at] = line
+        (lines[at],) = pending
         sdd.write_text(journal, "\n".join(lines).rstrip("\n") + "\n")
-    elif line not in {ln.strip() for ln in text.splitlines()}:
-        if text and not text.endswith("\n"):
-            text += "\n"
-        sdd.write_text(journal, text + line + "\n")
+    else:
+        existing = {ln.strip() for ln in text.splitlines()}
+        additions = [ln for ln in dict.fromkeys(pending) if ln not in existing]
+        updated = text
+        if additions:
+            if updated and not updated.endswith("\n"):
+                updated += "\n"
+            updated += "\n".join(additions) + "\n"
+        if isinstance(line, list):
+            lines = updated.split("\n")
+            visible = {lines[i].strip() for i, _ in sdd.evidence_records(updated)}
+            if not set(pending) <= visible:
+                raise sdd.JournalLineRefused(
+                    tr("batch.hidden", "пакет не виден читателю журнала, проверьте разметку journal.md"),
+                    reason="hidden_batch",
+                )
+        if additions:
+            sdd.write_text(journal, updated)
     return journal.relative_to(sdd.REPO).as_posix()
 
 

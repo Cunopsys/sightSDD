@@ -1,6 +1,18 @@
 """Английские тексты по ключам места вызова."""
 
 MESSAGES = {
+    "batch.hidden": "the journal reader cannot see the batch, check the Markdown in journal.md",
+    "graph.trace_hint": "For a task or requirement, check the files and run sdd trace <spec>#<id> --ref <SHA>.",
+    "trace.other": "    Other link {task} → {req}",
+    "trace.approval_mismatch": "approval record does not match the current document",
+    "trace.author": "Commit author {gate} @{sha} · {who}",
+    "trace.approver": "Approval {gate} · {who} · {source}",
+    "batch.input": "provide a spec ID, a nonempty batch and an author via --who",
+    "batch.invalid": "line {number}: check the result, label and task-to-requirement link at HEAD",
+    "batch.revision": "could not confirm one revision and fingerprint for the batch",
+    "batch.flags": "[ERROR] --batch requires --who and cannot be combined with a single result or --amend-sha",
+    "batch.read": "[ERROR] could not read the batch file as UTF-8",
+    "batch.help": "UTF-8 file with one result and trace label per line. Supply --who",
     "trace.scope_unknown": "    Scope not established for this query",
     "trace.recheck_decision": "review the decision for the selected revision",
     "trace.earlier_decisions": "Earlier decisions",

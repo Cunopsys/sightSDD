@@ -24,6 +24,14 @@ Exit code 0 means the object was found. Check `gaps` first. For example, `no_exp
 
 If a branch and tag share a name, use a full ref such as `refs/heads/main`. Use a clone without replacement refs. A shallow clone cannot establish a status transition.
 
+### Which results belong to the target?
+
+Check `evidence[].relation` in JSON. Start with failed `direct` results. A row marked `other` was verified for a different task and requirement pair (`other_task`, `other_req`). The value `spec` denotes a general record. The value `unresolved` means the label could not be verified. For compatibility the older `scope` field groups `other` and `unresolved` together. The journal size is not a test count for the selected requirement.
+
+`status_transition.by` names the author of the status change commit. In local approvals mode, `local_approval.by` names the reviewer recorded in the latest matching gate entry if its document hash matches the selected revision. Without a verified record, `local_approval` is `null`. A mismatch raises `approval_mismatch`. Check authority and MR decisions separately.
+
+If a graph answer has `coverage.complete=false`, inspect the branch files. Use `sdd trace` at the exact SHA for a task or requirement. The graph file fingerprint and the Git commit ID are distinct identifiers.
+
 ## Comparing revisions and following dependencies
 
 ```sh
@@ -65,6 +73,23 @@ sdd trace feat-favorites#REQ-01 --ref feature/favorites --related-ref feature/ca
 ```
 
 Both directions require committed journals, a matching project and stable spec UIDs. Keep the fields in the order shown. Use 1 to 256 ASCII letters, digits or characters from `_:/.-` for the test name. Start with a letter, digit or underscore. The report checks that the task and requirement were linked at the recorded SHA. The `related.explicit_links` section contains links to matching records on the other task. Also check the result and tree differences. A link can point to a failed or outdated attempt. Older entries without a label retain spec scope.
+
+### Record several results
+
+Run the tests on one committed revision. Save the actual results in a UTF-8 file with one result per line. In this example, the shell variable `RESULTS` holds the path to the file you created with a pass and a failure.
+
+```text
+unit 1/1 trace[task=T-01 req=REQ-01 test=test_add_favorite]
+unit 0/1 trace[task=T-01 req=REQ-01 test=test_retry_favorite]
+```
+
+```bash
+sdd task evidence feat-favorites --batch "$RESULTS" --who tester
+```
+
+Keep the input file outside the repository so it does not affect the code fingerprint. Gate checks use the latest entry for each suite. Inspect all failures and record the actual full-suite result separately if you ran it.
+
+Supply the actual author via `--who`. HEAD must contain the project name, the spec UID and the task-to-requirement pairs. The command checks all lines before writing, uses one code fingerprint and records failures with a warning. If a line is invalid, fix the file and retry. A batch cannot be combined with a single result or `--amend-sha`. Commit the journal to see the results in the next report.
 
 ## Remarks and reviews
 

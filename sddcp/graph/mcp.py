@@ -231,6 +231,10 @@ def _covered_answer(fn, *args, **kwargs) -> dict:
             fresh["stale"] = "unknown"
         if fresh["stale"] is not False:
             fresh["note"] = unknown
+        fresh["hint"] = tr(
+            "graph.trace_hint",
+            "Для задачи или требования сверьте файлы и выполните sdd trace <spec>#<id> --ref <SHA>.",
+        )
         if "error" in answer and reason not in {"graph_unavailable", "query_failed"}:
             answer["error"] = (
                 tr(
