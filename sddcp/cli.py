@@ -54,9 +54,24 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
-    from .core import adr, approve, gates, hooks, init, metrics, newspec, remark, taskcmd, template, tracelog, validate
+    from .core import (
+        adr,
+        approve,
+        gates,
+        hooks,
+        init,
+        metrics,
+        newspec,
+        remark,
+        taskcmd,
+        template,
+        trace,
+        tracelog,
+        validate,
+    )
 
     taskcmd.register(sub)
+    trace.register(sub)
     metrics.register(sub)
     remark.register(sub)
     adr.register(sub)
@@ -376,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         # задавать язык подсказок, но его ошибка не меняет вердикт о другой версии.
         revision_check = argv[:2] in (["hook", "pre-commit"], ["hook", "commit-range"], ["gates", "check"])
         version_report = argv[:1] == ["version"] and "--pin" not in argv and exc.__cause__ is not None
-        if not (revision_check or version_report):
+        if not revision_check and not version_report and argv[:1] != ["trace"]:
             print(f"[ERROR] {exc}", file=sys.stderr)
             return 2
         selected = i18n.select(existing=True, personal=personal)

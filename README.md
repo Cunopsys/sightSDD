@@ -32,6 +32,14 @@ The `sdd` CLI creates and checks specs. Use cloud or local models with access to
 
 A developer or an AI agent can work from this description. If two contributors need to edit the same module, list it as a resource in both tasks. The coordination service can then account for the overlap when assigning work.
 
+**Did the team test that favorites survive sign-in?** If your project records that behavior as `REQ-01` in `feat-favorites`, run this in the Git repository.
+
+```sh
+sdd trace feat-favorites#REQ-01 --ref HEAD
+```
+
+The report shows the tasks, tested commits and recorded decisions for this revision. If a test run covers the whole feature but no test is explicitly linked to this requirement, the report flags the gap. [Trace a requirement across branches](docs/requirement-trace.en.md).
+
 ## Where to start
 
 **Joining a project that already uses sightSDD?** Open its `README.md`. You’ll find the agent instructions in `AGENTS.md` and a sample first prompt in `SDD/PROMPT.md`. You can skip project creation.
@@ -59,7 +67,7 @@ New projects use English by default. Add `--lang ru` to create one in Russian. T
 ## How the platform works
 
 - **[SDD/](SDD/)** holds requirements, plans and acceptance criteria. Profiles in `SDD/profiles/` define the rules for development, DevOps, architecture, analysis and operations.
-- **Knowledge graph** (FalkorDB) — the `sdd-graph` MCP server provides `impact`, `why`, `history`, `trace`, `orphans` and `lessons`. Use `sdd graph` to build and manage the graph with `ingest`, `enable`, `disable`, `status`, `gc` and `snapshot`. See the [graph schema](docs/graph-schema.en.md).
+- **Knowledge graph** (FalkorDB) — the `sdd-graph` MCP server provides `impact`, `why`, `history`, `trace`, `orphans`, `lessons`, `graph_status` and `graph_query`. The MCP tool `requirement_trace` reads Git history. Use `sdd graph` to build and manage the graph with `ingest`, `enable`, `disable`, `status`, `gc` and `snapshot`. See the [graph schema](docs/graph-schema.en.md).
 - **Coordination** (PostgreSQL, `sdd coord`) lets an agent select available work, claim a task for a limited time, renew the lease and release it. The [coordination contract](docs/coordination-contract.en.md) describes `ready · claim · renew · release · review · changes`.
 
 Files define the work. The coordination database tracks who is doing it. The graph is a searchable index you can rebuild from the files.
@@ -73,7 +81,7 @@ Files define the work. The coordination database tracks who is doing it. The gra
 | Agents can work on independent tasks | `ready()` calculates resource overlap using `dependents`, `direct` or `none` and explains exclusions in `excluded[]`. `claim` uses atomic compare-and-swap to grant a lease. |
 | Tasks recover after an agent stops | A lease expires after its time to live (TTL). A task can then reappear in `ready()`. See the multi-agent test below for when `expired` is recorded. |
 | The same process covers work beyond software development | Each `SDD/profiles/<class>.md` defines resources, risk policy, gates and the definition of done (DoD). |
-| One CLI | `sdd init · validate · new · approve · graph · coord · mcp · hook · test` in the `sddcp/` package |
+| One CLI | `sdd init · validate · new · approve · trace · graph · coord · mcp · hook · test` in the `sddcp/` package |
 
 </details>
 
@@ -212,7 +220,7 @@ At the start of work, an agent reads `AGENTS.md`, runs `sdd sync` and `sdd coord
 
 ### Update a project
 
-1. Save local changes and run `sdd version` from the project directory. For an external installation, upgrade the package in the same environment. For a vendored project, update the entire `sddcp/` directory, including its license, templates and language files. Check the CLI versions in your shell, hooks and CI.
+1. Save local changes and run `sdd version` from the project directory. For an external installation, upgrade the package in the same environment. For a vendored project, update the entire `sddcp/` directory, including its license, templates and language files. If the project uses the platform’s `pyproject.toml`, compare it with `sddcp/template/pyproject.toml` and update the package version before running `pip install .`. Keep your application's own metadata intact. Check the CLI versions in your shell, hooks and CI.
 2. Compare the updated templates with your `SDD/specs/templates/` and `SDD/profiles/` files. Apply relevant changes manually. Changing `lang` preserves existing documents and custom templates. You can read documents in both languages in the same tree.
 3. Check the database address, load the project environment and run `sdd coord init` to update the schema. Then run `sdd validate` and `sdd test conformance` against dedicated test services.
 

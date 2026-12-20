@@ -21,7 +21,7 @@ sdd coord ready                           # соответствует инст�
 
 | Сервер | Инструменты | Для чего нужны |
 |---|---|---|
-| `sdd-graph` | `impact, why, history, trace, orphans, lessons, graph_status, graph_query` | Зависимости, причины и история решений |
+| `sdd-graph` | `impact, why, history, trace, orphans, lessons, graph_status, graph_query, requirement_trace` | Зависимости, причины и история решений |
 | `sdd-coord` | `ready, claim, renew, release, list_leases, changes, allocate, emit, coord_status` | Выбор задачи, занятость ресурсов и изменения |
 
 Записи вида `ready(spec_id=…)` и `impact()` обозначают вызов MCP. Если MCP нет, у инструментов

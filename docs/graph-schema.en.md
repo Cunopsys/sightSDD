@@ -23,6 +23,8 @@
 > registry and the store (`compute_ready` → `resource_dependents` + `footprint`).
 > The graph MCP server provides `impact`, `why`, `history`, `trace`, `orphans`, `lessons`, `graph_status` and `graph_query`.
 >
+> The same server also offers `requirement_trace`. It reads committed Git history independently of the graph index. Use `events=true` to include live coordination records. The graph tool `trace` still queries the index.
+>
 > The labels and edge types below must match what `Model.build` produces.
 > Node and edge counts vary with each ingest.
 

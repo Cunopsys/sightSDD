@@ -20,7 +20,7 @@ sdd coord ready                           # same as the MCP tool `ready`
 
 | Server | Tools | Purpose |
 |---|---|---|
-| `sdd-graph` | `impact, why, history, trace, orphans, lessons, graph_status, graph_query` | knowledge: what depends on what, why, what was decided |
+| `sdd-graph` | `impact, why, history, trace, orphans, lessons, graph_status, graph_query, requirement_trace` | knowledge: what depends on what, why, what was decided |
 | `sdd-coord` | `ready, claim, renew, release, list_leases, changes, allocate, emit, coord_status` | coordination: what to take now, who holds what, what changed |
 
 A step written as a call of a tool above (`ready(spec_id=…)`, `impact()`) is an MCP call.
