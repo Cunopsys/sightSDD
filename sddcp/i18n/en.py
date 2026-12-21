@@ -2,7 +2,16 @@
 
 MESSAGES = {
     "batch.hidden": "the journal reader cannot see the batch, check the Markdown in journal.md",
-    "graph.trace_hint": "For a task or requirement, check the files and run sdd trace <spec>#<id> --ref <SHA>.",
+    "graph.trace_hint": "Check the working files. To inspect a task or requirement in the commit, run sdd trace <spec>#<id> --ref {sha}. Local HEAD does not identify the graph snapshot.",
+    "trace.test_recheck": "Recheck",
+    "trace.earlier_failures": "Other incomplete results in the history by suite and extent",
+    "trace.full": "Full",
+    "trace.partial": "Partial",
+    "trace.extent_unknown": "Unknown extent",
+    "trace.runs": "Latest direct checks from {source} in journal order. A partial run does not clear earlier failures.",
+    "trace.transitions": "Transitions",
+    "trace.added": "Added",
+    "trace.removed": "Removed",
     "trace.other": "    Other link {task} → {req}",
     "trace.approval_mismatch": "approval record does not match the current document",
     "trace.author": "Commit author {gate} @{sha} · {who}",

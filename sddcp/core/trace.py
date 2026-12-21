@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from functools import cache
+from itertools import zip_longest
 
 from ..i18n import tr
 from . import common as sdd
@@ -45,11 +47,13 @@ def identity(target: str) -> tuple[str, str]:
 class History:
     """One history walk, shared by all records. No commit messages in the response."""
 
-    def __init__(self, commit: str, spec: str):
+    def __init__(self, commit: str, spec: str, shared: History | None = None):
         self.commit = commit
         self.parents = {}
         self.changes = []
-        self.resolved = {}
+        # Only share immutable lookups during this query. Reachability belongs to each snapshot.
+        self.resolved = shared.resolved if shared else {}
+        self.verify_pairs = shared.verify_pairs if shared else cache(_verified_pairs)
         self.differences = {}
         self.sides = {}
         self.cwd = str(sdd.REPO)
@@ -70,11 +74,11 @@ class History:
             return None
         if short not in self.resolved:
             try:
-                sha = resolve(short)
+                self.resolved[short] = resolve(short)
             except TraceError:
-                sha = ""
-            self.resolved[short] = sha if sha.startswith(short) and sha in self.parents else None
-        return self.resolved[short]
+                self.resolved[short] = ""
+        sha = self.resolved[short]
+        return sha if sha.startswith(short) and sha in self.parents else None
 
     def merged_changes(self, parents):
         """Only commits introduced by the second parent that explicitly name this spec."""
@@ -280,6 +284,7 @@ _STAMP = re.compile(r"^trace\[sha=(" + _OID + r")\](?:\s|$)")
 _SCOPE = re.compile(
     r"^\w[\w-]*\s+(?:\d+/\d+|ok|OK)\s+trace\[task=(?P<task>T-\d+) req=(?P<req>(?:REQ|NFR)-\d+) "
     r"test=(?P<test>[A-Za-z0-9_][A-Za-z0-9_:./-]{0,255})"
+    r"(?: extent=(?P<extent>full|partial))?"
     r"(?: needs=(?P<needs>[a-z0-9-]+#T-\d+)@(?P<needed_sha>" + _OID + r"))?\](?:\s|$)"
 )
 
@@ -319,7 +324,6 @@ def _verified_pairs(sha, spec, project, uid):
 
 def _scope_tests(rows, journal, history, spec, project, uid, pairs, selected, gaps):
     """Проверяем пару на обеих ревизиях до отбора по цели. Чужие связи не участвуют в покрытии."""
-    verified = {history.commit: pairs}
     for row, (_, record) in zip(rows, sdd.evidence_records(journal), strict=True):
         detail = record["detail"]
         if "trace[" not in detail:
@@ -342,15 +346,14 @@ def _scope_tests(rows, journal, history, spec, project, uid, pairs, selected, ga
         if pair not in pairs:
             gaps.append("unverified_label")
             continue
-        if sha not in verified:
-            verified[sha] = _verified_pairs(sha, spec, project, uid)
-        if pair not in verified[sha]:
+        if sha != history.commit and pair not in history.verify_pairs(sha, spec, project, uid):
             gaps.append("unverified_label")
             continue
         if pair not in selected:
             row.update(relation="other", other_task=pair[0], other_req=pair[1])
             continue
         row.update({k: v for k, v in label.groupdict().items() if v is not None}, scope="test", relation="direct")
+        row.setdefault("extent", "unknown")
     if any(row["relation"] == "direct" for row in rows):
         gaps.remove("no_explicit_test_link")
 
@@ -419,13 +422,83 @@ def _journal_decisions(journal, path, spec, requirements, gaps, history):
     return rows
 
 
-def _snapshot(spec, key, commit):
+def _latest_runs(rows):
+    latest = dict.fromkeys(("full", "partial", "unknown"))
+    for row in rows:
+        if row["relation"] == "direct":
+            latest[row["extent"]] = row
+    return latest
+
+
+def _latest_failures(rows):
+    """Последний неполный прогон по каждой паре набора и объёма в порядке от новых к старым."""
+    failures = {}
+    latest = {}
+    for row in reversed(rows):
+        if row["relation"] != "direct":
+            continue
+        group = (row["suite"], row["extent"])
+        if group in failures:
+            continue
+        key = (row["task"], row["req"], row["test"], *group)
+        later = latest.get(key)
+        latest.setdefault(key, row)
+        passed, _, total = row["result"].partition("/")
+        if not total:
+            continue
+        try:
+            if int(passed) >= int(total):
+                continue
+        except ValueError:
+            # Слишком длинные числа в журнале не должны мешать чтению остальных строк.
+            continue
+        if later:
+            link = {k: later[k] for k in ("source", "line", "sha", "result", "extent")}
+            row = dict(row, recheck=link)
+        failures[group] = row
+    return list(failures.values())
+
+
+def _evidence_delta(previous, current):
+    """Match direct records as a multiset. The journal line and applicability can change."""
+    fields = ("task", "req", "test", "sha", "suite", "result", "extent", "who", "ts", "needs", "needed_sha")
+
+    def index(rows):
+        by_key = {}
+        for row in rows:
+            if row["relation"] == "direct":
+                key = tuple(row.get(k) for k in fields)
+                by_key.setdefault(key, []).append(row)
+        return by_key
+
+    old, new = index(previous), index(current)
+    delta = {"transitions": [], "added": [], "removed": []}
+    for key in old | new:
+        for left, right in zip_longest(old.get(key, ()), new.get(key, ())):
+            before = left and left["difference"]
+            after = right and right["difference"]
+            if before == after:
+                continue
+            group = "added" if left is None else "removed" if right is None else "transitions"
+            delta[group].append(
+                {
+                    "key": dict(zip(fields, key, strict=True)),
+                    "before": before,
+                    "after": after,
+                    "previous_line": left and left["line"],
+                    "line": right and right["line"],
+                }
+            )
+    return delta
+
+
+def _snapshot(spec, key, commit, shared=None):
     target = spec + "#" + key
     paths, doc, text, journal, fm, plan, project, approvals = _documents(commit, spec)
     gaps = []
     index = _index(paths, doc, text, gaps)
     requirements, tasks = _links(key, paths, index, plan, gaps)
-    history = History(commit, spec)
+    history = History(commit, spec, shared)
     origins = sdd.list_tokens(fm.get("origin"))
     for missing, reason in [
         (not origins, "no_origin"),
@@ -471,6 +544,8 @@ def _snapshot(spec, key, commit):
         tasks=tasks,
         changes=history.changes,
         evidence=evidence,
+        latest_runs=_latest_runs(evidence),
+        latest_failures=_latest_failures(evidence),
         integrations=integrations,
         gaps=list(dict.fromkeys(gaps)),
         sources=["git"],
@@ -481,7 +556,7 @@ def _comparison(current, history, old_commit):
     """Keep earlier facts and explain applicability, without issuing a new decision."""
     spec, key = identity(current["target"])
     try:
-        old, before = _snapshot(spec, key, old_commit)
+        old, before = _snapshot(spec, key, old_commit, history)
     except TraceError as exc:
         current["gaps"].append("comparison_incomplete")
         return {
@@ -524,12 +599,15 @@ def _comparison(current, history, old_commit):
         "previous_links": previous_links,
         "difference": delta,
         "files": files,
+        "evidence_delta": _evidence_delta(old["evidence"], current["evidence"]),
         "previous": {
             k: old[k]
             for k in (
                 "tasks",
                 "requirements",
                 "evidence",
+                "latest_runs",
+                "latest_failures",
                 "remarks",
                 "integrations",
                 "status_transition",
@@ -851,6 +929,54 @@ def render(report: dict) -> str:
         section(tr("trace.resources", "  Ресурсы"), task["resources"])
         section(tr("trace.deps", "  Зависит от"), task["deps"])
         section(tr("trace.dependents", "  Зависимые задачи"), task["dependents"])
+    extents = {
+        "full": tr("trace.full", "Полный"),
+        "partial": tr("trace.partial", "Частичный"),
+        "unknown": tr("trace.extent_unknown", "Объём неизвестен"),
+    }
+
+    def run_line(label, row):
+        return (
+            f"  {label}  {row['suite']} · {row['test']}  {row['result']} @{row['sha'][:10]}  "
+            f"{row['task']} → {row['req']}  #{row['line']}"
+        )
+
+    if any(report["latest_runs"].values()):
+        lines.append(
+            tr(
+                "trace.runs",
+                "Последние прямые проверки по журналу {source}. Частичный прогон не снимает прежние отказы.",
+                source=report["evidence"][0]["source"],
+            )
+        )
+        for extent, label in extents.items():
+            row = report["latest_runs"][extent]
+            if row:
+                lines.append(run_line(label, row))
+            elif extent != "unknown":
+                lines.append(f"  {label}  —")
+        earlier = [row for row in report["latest_failures"] if row != report["latest_runs"][row["extent"]]]
+        if earlier:
+            lines.append(tr("trace.earlier_failures", "Другие неполные результаты в истории по наборам и объёму"))
+            for row in earlier:
+                lines.append(run_line(extents[row["extent"]], row))
+                if later := row.get("recheck"):
+                    label = tr("trace.test_recheck", "Повтор")
+                    link = f"    {label} #{later['line']}"
+                    if later["line"] != report["latest_runs"][later["extent"]]["line"]:
+                        link += f"  {later['result']} @{later['sha'][:10]}"
+                    lines.append(link)
+    groups = (
+        ("transitions", tr("trace.transitions", "Переходы")),
+        ("added", tr("trace.added", "Добавлено")),
+        ("removed", tr("trace.removed", "Выбыло")),
+    )
+    if delta := report.get("comparison", {}).get("evidence_delta"):
+        reference = report["comparison"]["commit"][:10]
+        lines.append(
+            f"  @{reference} → @{report['commit'][:10]}  "
+            + " · ".join(f"{label} {len(delta[group])}" for group, label in groups)
+        )
     section(tr("trace.changes", "Коммиты спецификации"), [r["commit"][:10] for r in report["changes"]])
     lines.append(tr("trace.evidence", "Журнал спецификации. Запись сама по себе не подтверждает запуск теста."))
 
@@ -929,6 +1055,16 @@ def render(report: dict) -> str:
         lines.append(tr("trace.before", "Прежняя ревизия") + "  @" + comparison["commit"][:10])
         if "error" not in comparison:
             lines.append(explain(comparison["difference"]) + "  " + explain(comparison["relation"]))
+            delta = comparison["evidence_delta"]
+            for group, label in groups:
+                for item in delta[group]:
+                    key = item["key"]
+                    before = f"{explain(item['before'])} (#{item['previous_line']})" if item["before"] else "—"
+                    after = f"{explain(item['after'])} (#{item['line']})" if item["after"] else "—"
+                    lines.append(
+                        f"  {label}  {key['task']} {key['req']} {key['test']} @{key['sha'][:10]}  "
+                        f"{key['suite']} {key['result']}  {before} → {after}"
+                    )
             section(tr("trace.changed_files", "Изменённые файлы"), comparison["files"])
             section(tr("trace.recheck", "Перепроверить"), comparison["recheck_tasks"])
             section(tr("trace.earlier_decisions", "Прежние решения"), comparison["recheck_decisions"])

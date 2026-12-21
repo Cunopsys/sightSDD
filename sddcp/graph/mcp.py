@@ -202,6 +202,14 @@ def _limitation(meta: dict | None, requested: str | None) -> str | None:
     return "files_changed" if requested != _fingerprint() else None
 
 
+def _local_head() -> str | None:
+    """HEAD проекта для подсказки. Вне репозитория не подхватываем Git родителя."""
+    if not (sdd.REPO / ".git").exists():
+        return None
+    sha = (sdd._git_out(["rev-parse", "--verify", "HEAD^{commit}"], cwd=sdd.REPO) or "").strip()
+    return sha if re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", sha) else None
+
+
 def _covered_answer(fn, *args, **kwargs) -> dict:
     """Сверяем одну сборку по обе стороны серии запросов, включая пустой ответ."""
     requested = _fingerprint()
@@ -231,9 +239,12 @@ def _covered_answer(fn, *args, **kwargs) -> dict:
             fresh["stale"] = "unknown"
         if fresh["stale"] is not False:
             fresh["note"] = unknown
+        head = _local_head()
         fresh["hint"] = tr(
             "graph.trace_hint",
-            "Для задачи или требования сверьте файлы и выполните sdd trace <spec>#<id> --ref <SHA>.",
+            "Сверьте файлы рабочей копии. Для проверки задачи или требования в коммите выполните "
+            "sdd trace <spec>#<id> --ref {sha}. Локальный HEAD не определяет версию графа.",
+            sha=head or "<SHA>",
         )
         if "error" in answer and reason not in {"graph_unavailable", "query_failed"}:
             answer["error"] = (
@@ -253,6 +264,8 @@ def _covered_answer(fn, *args, **kwargs) -> dict:
         "complete": reason is None,
         "reason": reason,
     }
+    if reason:
+        coverage["local_head"] = head
     return {**answer, **fresh, "coverage": coverage}
 
 

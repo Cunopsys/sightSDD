@@ -30,7 +30,7 @@ Check `evidence[].relation` in JSON. Start with failed `direct` results. A row m
 
 `status_transition.by` names the author of the status change commit. In local approvals mode, `local_approval.by` names the reviewer recorded in the latest matching gate entry if its document hash matches the selected revision. Without a verified record, `local_approval` is `null`. A mismatch raises `approval_mismatch`. Check authority and MR decisions separately.
 
-If a graph answer has `coverage.complete=false`, inspect the branch files. Use `sdd trace` at the exact SHA for a task or requirement. The graph file fingerprint and the Git commit ID are distinct identifiers.
+If a graph answer has `coverage.complete=false`, check `coverage.reason` and `coverage.source`. Compare the working file fingerprint (`requested_fingerprint`) with the snapshot fingerprint (`read_fingerprint`). The `coverage.local_head` field gives the local commit when the hint was generated, or `null` if unavailable. The command in `hint` reads a committed revision. Check uncommitted changes separately. HEAD does not identify the commit used to build the graph.
 
 ## Comparing revisions and following dependencies
 
@@ -50,6 +50,8 @@ Legacy journals separate a remark from its resolution with ` — `. If the autho
 ### For agents
 
 Use `requirement_trace` on the `sdd mcp graph` server with `target`, `ref`, `related_ref` and `compare`. Only `target` is required. This tool reads Git and returns the same structure as the CLI with `--json`. The existing `trace(core_id)` still queries the graph for spec origins.
+
+To check the running tool, inspect the `initialize` response from `sdd-graph` or `sdd-coord`. The `serverInfo.version` field reports the loaded sightSDD package version. Restart both processes after an upgrade. Older servers may leave this field empty or report the SDK version.
 
 ## Record a test link
 
@@ -73,6 +75,25 @@ sdd trace feat-favorites#REQ-01 --ref feature/favorites --related-ref feature/ca
 ```
 
 Both directions require committed journals, a matching project and stable spec UIDs. Keep the fields in the order shown. Use 1 to 256 ASCII letters, digits or characters from `_:/.-` for the test name. Start with a letter, digit or underscore. The report checks that the task and requirement were linked at the recorded SHA. The `related.explicit_links` section contains links to matching records on the other task. Also check the result and tree differences. A link can point to a failed or outdated attempt. Older entries without a label retain spec scope.
+
+### What did the run cover?
+
+After `test`, use `extent=full` for the entire declared suite or `extent=partial` for a subset. Put the marker before `needs`. Batch files use the same order. For example, a developer runs the whole suite, changes the code and then checks only the add action. Record each result at its own tested commit.
+
+```sh
+sdd task evidence feat-favorites "unit 18/20 trace[task=T-01 req=REQ-01 test=favorites extent=full]"
+sdd task evidence feat-favorites "unit 3/3 trace[task=T-01 req=REQ-01 test=add_item extent=partial]"
+```
+
+The 3/3 result leaves the two earlier failures unresolved. The author declares the extent. Without a marker the extent is unknown, even if the name contains `Full`. For the selected target, `latest_runs` shows the last direct record in journal order for each extent (`full`, `partial`, `unknown`). Missing entries are `null`. The summary groups records by target across suites. All results remain in `evidence`.
+
+When two suites run on subsets, one can replace the other in `latest_runs.partial`. For each `suite` and `extent` pair, `latest_failures` keeps the last direct result where fewer checks passed than the total. For example, a `ci-local 0/1` coverage failure remains visible alongside a partial `unit 0/4` and a full `unit 385/389`. A later success does not erase the earlier failure. To assess the current state, check `sha`, `source` and `line` against subsequent records. When comparing snapshots, see `comparison.previous.latest_failures` for the earlier list.
+
+If a test ran again, the failure includes a “Recheck” reference. For example, 0/4 on line 12 followed by 4/4 on line 19 gives “Recheck #19”. If the result already appears above, the reference points to it without repeating it. In JSON, the optional `recheck` object in `latest_failures` gives the `source`, `line`, `sha`, `result` and `extent` of the most recent direct check after the failure in that snapshot’s journal. The task, requirement, test, suite and extent must match. The field is absent if there is no match. Two `unknown` labels match. Check what actually ran and whether the result applies to the current code before closing an issue.
+
+With `--compare`, inspect `comparison.evidence_delta`. The `transitions` list shows existing records whose difference from the tree changed (`before` → `after`). The `added` and `removed` lists show which records entered or left the set of direct links. For example, after a code change and a rerun, an older record may move from `journal_only` to `changed` while the new record appears in `added`.
+
+The `key` includes the task, requirement, test, code SHA, suite, result, extent, author, timestamp and explicit dependency. Changing a key produces a removal and an addition. Repeated entries count separately. Use `previous_line` and `line` to find records in the old and current journals, for example to check whether a task edit broke a link.
 
 ### Record several results
 

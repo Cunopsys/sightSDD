@@ -1,7 +1,8 @@
 """Описания инструментов на языке текущего запуска. Не требует пакета MCP."""
 
-from inspect import cleandoc
+from inspect import cleandoc, signature
 
+from .. import __version__
 from . import Languages, using
 
 
@@ -31,7 +32,12 @@ class Tools:
         return attach
 
     def server(self):
-        server = self.factory(self.name)
+        if "version" in signature(self.factory).parameters:
+            server = self.factory(self.name, version=__version__)
+        else:
+            # FastMCP 1.x передаёт версию из встроенного сервера при initialize.
+            server = self.factory(self.name)
+            server._mcp_server.version = __version__
         for fn in self.functions:
             server.tool(description=cleandoc(fn.description()))(fn)
         return server
