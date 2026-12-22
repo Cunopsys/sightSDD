@@ -46,6 +46,14 @@ The summary lists the selected keys in `targets`. A direct link to either target
 
 Only the summary combines targets. Detailed `evidence`, latest runs, failures and the delta still refer to the first target. An unlinked pair in the current revision returns an error. The earlier summary in `comparison.previous.incomplete_results` uses that revision’s own journal. If the link did not exist then, `unavailable_target` identifies the second target and the summary covers the first one alone.
 
+### How many distinct checks were affected?
+
+Suppose ten incomplete direct results belong to six series. Four series passed on their latest run and two still have incomplete results. The summary shows `counts.direct = 10`, `series_count = 6` and `latest_counts` with four `passed` and two `incomplete`.
+
+Only direct checks with at least one incomplete result appear in `series`. Runs belong to the same series when the task, requirement, test name, suite and extent match. Each series lists the incomplete journal lines in `lines`. The last entry in journal order appears in `latest` with its line number, SHA, result and `outcome`. Check the original label and coverage. One name can represent a group of tests, especially when the extent is unknown.
+
+`OK` and equal positive counts give `passed`. Fewer passes than the declared total give `incomplete`. Values such as 0/0, 2/1 or fractions with unreadable numbers give `unknown`. A later pass preserves the history. Reviewers decide when to close an issue.
+
 ## Comparing revisions and following dependencies
 
 ```sh

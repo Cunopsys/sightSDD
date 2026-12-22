@@ -324,6 +324,7 @@ def _verified_pairs(sha, spec, project, uid):
 
 def _scope_tests(rows, journal, history, spec, project, uid, pairs, selected, gaps):
     """Проверяем пару на обеих ревизиях до отбора по цели. Чужие связи не участвуют в покрытии."""
+    series_keys = {}
     for row, (_, record) in zip(rows, sdd.evidence_records(journal), strict=True):
         detail = record["detail"]
         if "trace[" not in detail:
@@ -349,6 +350,8 @@ def _scope_tests(rows, journal, history, spec, project, uid, pairs, selected, ga
         if sha != history.commit and pair not in history.verify_pairs(sha, spec, project, uid):
             gaps.append("unverified_label")
             continue
+        # Вторая цель может включить в сводку проверку, не меняя публичные поля evidence первой цели.
+        series_keys[row["line"]] = (*pair, label["test"], record["suite"], label["extent"] or "unknown")
         if pair not in selected:
             row.update(relation="other", other_task=pair[0], other_req=pair[1])
             continue
@@ -356,6 +359,7 @@ def _scope_tests(rows, journal, history, spec, project, uid, pairs, selected, ga
         row.setdefault("extent", "unknown")
     if any(row["relation"] == "direct" for row in rows):
         gaps.remove("no_explicit_test_link")
+    return series_keys
 
 
 def _local_approval(text, key, doc, status, spec, gaps):
@@ -430,16 +434,20 @@ def _latest_runs(rows):
     return latest
 
 
-def _incomplete(result):
-    passed, _, total = result.partition("/")
+def _outcome(result):
+    if result in ("ok", "OK"):
+        return "passed"
     try:
-        return bool(total) and int(passed) < int(total)
+        passed, total = map(int, result.split("/"))
     except ValueError:
-        # Слишком длинные числа в журнале не должны мешать чтению остальных строк.
-        return False
+        # В том числе числа за пределами допустимой длины.
+        return "unknown"
+    if passed < total:
+        return "incomplete"
+    return "passed" if passed == total and total > 0 else "unknown"
 
 
-def _incomplete_results(rows, source, target, also, pairs):
+def _incomplete_results(rows, source, target, also, pairs, series_keys):
     """Каждая строка одного снимка относится ровно к одной группе в сводке."""
     counts = dict.fromkeys(("direct", "spec", "other", "unresolved"), 0)
     summary = dict(targets=[target], source=source, counts=counts, rows=[])
@@ -454,14 +462,31 @@ def _incomplete_results(rows, source, target, also, pairs):
         else:
             summary["unavailable_target"] = also
 
+    series = {}
     for row in rows:
-        if not _incomplete(row["result"]):
-            continue
         relation = row["relation"]
         if relation == "other" and linked in (row["other_task"], row["other_req"]):
             relation = "direct"
-        counts[relation] += 1
-        summary["rows"].append(dict(line=row["line"], sha=row["sha"], relation=relation))
+        line = row["line"]
+        outcome = _outcome(row["result"])
+        if outcome == "incomplete":
+            counts[relation] += 1
+            summary["rows"].append(dict(line=line, sha=row["sha"], relation=relation))
+        if relation != "direct":
+            continue
+        key = series_keys[line]
+        if outcome == "incomplete":
+            if key not in series:
+                task, req, test, suite, extent = key
+                series[key] = dict(task=task, req=req, test=test, suite=suite, extent=extent, lines=[])
+            series[key]["lines"].append(line)
+        if key in series:
+            series[key]["latest"] = dict(line=line, sha=row["sha"], result=row["result"], outcome=outcome)
+
+    latest_counts = dict(passed=0, incomplete=0, unknown=0)
+    for item in series.values():
+        latest_counts[item["latest"]["outcome"]] += 1
+    summary.update(series_count=len(series), series=list(series.values()), latest_counts=latest_counts)
     return summary
 
 
@@ -478,7 +503,7 @@ def _latest_failures(rows):
         key = (row["task"], row["req"], row["test"], *group)
         later = latest.get(key)
         latest.setdefault(key, row)
-        if not _incomplete(row["result"]):
+        if _outcome(row["result"]) != "incomplete":
             continue
         if later:
             link = {k: later[k] for k in ("source", "line", "sha", "result", "extent")}
@@ -542,7 +567,7 @@ def _snapshot(spec, key, commit, shared=None, also=None):
     evidence = _evidence(journal, paths[2], history, integrations, gaps)
     selected = {(t["id"], r["id"]) for t in tasks for r in requirements if r["id"] in t["reqs"]}
     pairs = set() if "task_markup" in gaps else _pairs(index, plan)
-    _scope_tests(evidence, journal, history, spec, project, fm.get("uid"), pairs, selected, gaps)
+    series_keys = _scope_tests(evidence, journal, history, spec, project, fm.get("uid"), pairs, selected, gaps)
     status = fm.get("status")
     transition = (
         gate_commit_record(paths[0].removeprefix(sdd.sdd_prefix()), commit)
@@ -574,7 +599,7 @@ def _snapshot(spec, key, commit, shared=None, also=None):
         evidence=evidence,
         latest_runs=_latest_runs(evidence),
         latest_failures=_latest_failures(evidence),
-        incomplete_results=_incomplete_results(evidence, paths[2], target, also, pairs),
+        incomplete_results=_incomplete_results(evidence, paths[2], target, also, pairs, series_keys),
         integrations=integrations,
         gaps=list(dict.fromkeys(gaps)),
         sources=["git"],
@@ -998,6 +1023,41 @@ def render(report: dict) -> str:
             unresolved=group_text("unresolved"),
         )
         lines.append(f"{counts}  [{targets} @{commit[:10]}]")
+        if summary["series"]:
+            totals = summary["latest_counts"]
+            lines.append(
+                tr(
+                    "trace.series_counts",
+                    "Серий с неполными результатами — {count}. Последний результат успешен у {passed}, неполный у {incomplete}, неизвестен у {unknown}",
+                    count=summary["series_count"],
+                    passed=totals["passed"],
+                    incomplete=totals["incomplete"],
+                    unknown=totals["unknown"],
+                )
+            )
+            # Числовой результат остаётся в журнале и последних прогонах. Здесь даём исход и ссылку.
+            outcomes = {
+                "passed": tr("trace.series_passed", "успешен"),
+                "incomplete": tr("trace.series_incomplete", "неполный"),
+                "unknown": tr("trace.series_unknown", "неизвестен"),
+            }
+            for item in summary["series"]:
+                last = item["latest"]
+                lines.append(
+                    tr(
+                        "trace.series_row",
+                        "  {task} → {req}  {suite} · {test}  {extent}  неполные {refs}  последний результат {result} #{line} @{sha}",
+                        task=item["task"],
+                        req=item["req"],
+                        suite=item["suite"],
+                        test=item["test"],
+                        extent=extents[item["extent"]],
+                        refs=", ".join(f"#{n}" for n in item["lines"]),
+                        result=outcomes[last["outcome"]],
+                        line=last["line"],
+                        sha=last["sha"][:10],
+                    )
+                )
         if missing := summary.get("unavailable_target"):
             lines.append(
                 tr("trace.unavailable_target", "  В этом снимке нет подтверждённой связи с {target}", target=missing)
