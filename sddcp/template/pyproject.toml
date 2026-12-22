@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sdd-control-plane"
-version = "0.3.4"
+version = "0.3.5"
 description = "SDD Control Plane: spec-driven process, knowledge graph and coordination for AI agents"
 requires-python = ">=3.11"
 readme = "README.md"

@@ -430,6 +430,41 @@ def _latest_runs(rows):
     return latest
 
 
+def _incomplete(result):
+    passed, _, total = result.partition("/")
+    try:
+        return bool(total) and int(passed) < int(total)
+    except ValueError:
+        # Слишком длинные числа в журнале не должны мешать чтению остальных строк.
+        return False
+
+
+def _incomplete_results(rows, source, target, also, pairs):
+    """Каждая строка одного снимка относится ровно к одной группе в сводке."""
+    counts = dict.fromkeys(("direct", "spec", "other", "unresolved"), 0)
+    summary = dict(targets=[target], source=source, counts=counts, rows=[])
+    linked = None
+    if also is not None:
+        spec, key = identity(target)
+        other_spec, second = identity(also)
+        pair = (key, second) if key.startswith("T-") else (second, key)
+        if spec == other_spec and pair in pairs:
+            linked = second
+            summary["targets"].append(also)
+        else:
+            summary["unavailable_target"] = also
+
+    for row in rows:
+        if not _incomplete(row["result"]):
+            continue
+        relation = row["relation"]
+        if relation == "other" and linked in (row["other_task"], row["other_req"]):
+            relation = "direct"
+        counts[relation] += 1
+        summary["rows"].append(dict(line=row["line"], sha=row["sha"], relation=relation))
+    return summary
+
+
 def _latest_failures(rows):
     """Последний неполный прогон по каждой паре набора и объёма в порядке от новых к старым."""
     failures = {}
@@ -443,14 +478,7 @@ def _latest_failures(rows):
         key = (row["task"], row["req"], row["test"], *group)
         later = latest.get(key)
         latest.setdefault(key, row)
-        passed, _, total = row["result"].partition("/")
-        if not total:
-            continue
-        try:
-            if int(passed) >= int(total):
-                continue
-        except ValueError:
-            # Слишком длинные числа в журнале не должны мешать чтению остальных строк.
+        if not _incomplete(row["result"]):
             continue
         if later:
             link = {k: later[k] for k in ("source", "line", "sha", "result", "extent")}
@@ -492,7 +520,7 @@ def _evidence_delta(previous, current):
     return delta
 
 
-def _snapshot(spec, key, commit, shared=None):
+def _snapshot(spec, key, commit, shared=None, also=None):
     target = spec + "#" + key
     paths, doc, text, journal, fm, plan, project, approvals = _documents(commit, spec)
     gaps = []
@@ -546,17 +574,18 @@ def _snapshot(spec, key, commit, shared=None):
         evidence=evidence,
         latest_runs=_latest_runs(evidence),
         latest_failures=_latest_failures(evidence),
+        incomplete_results=_incomplete_results(evidence, paths[2], target, also, pairs),
         integrations=integrations,
         gaps=list(dict.fromkeys(gaps)),
         sources=["git"],
     ), history
 
 
-def _comparison(current, history, old_commit):
+def _comparison(current, history, old_commit, also=None):
     """Keep earlier facts and explain applicability, without issuing a new decision."""
     spec, key = identity(current["target"])
     try:
-        old, before = _snapshot(spec, key, old_commit, history)
+        old, before = _snapshot(spec, key, old_commit, history, also)
     except TraceError as exc:
         current["gaps"].append("comparison_incomplete")
         return {
@@ -608,6 +637,7 @@ def _comparison(current, history, old_commit):
                 "evidence",
                 "latest_runs",
                 "latest_failures",
+                "incomplete_results",
                 "remarks",
                 "integrations",
                 "status_transition",
@@ -800,7 +830,12 @@ def _explicit_links(current, related):
 
 
 def trace(
-    target: str, ref: str = "HEAD", related_ref: str | None = None, compare: str | None = None, events: bool = False
+    target: str,
+    ref: str = "HEAD",
+    related_ref: str | None = None,
+    compare: str | None = None,
+    events: bool = False,
+    also: str | None = None,
 ) -> dict:
     spec, key = identity(target)
     if os.environ.get("GIT_REPLACE_REF_BASE") or git(
@@ -808,7 +843,9 @@ def trace(
     ):
         raise TraceError("replacement_refs")
     refs = {name: resolve(name) for name in dict.fromkeys((ref, related_ref, compare)) if name is not None}
-    current, history = _snapshot(spec, key, refs[ref])
+    current, history = _snapshot(spec, key, refs[ref], also=also)
+    if "unavailable_target" in current["incomplete_results"]:
+        raise TraceError("unlinked_target")
     if related_ref is not None:
         current["related"] = _related(current, refs[related_ref])
         if _same_project(current, current["related"]):
@@ -816,7 +853,7 @@ def trace(
     elif any("needs" in row for row in current["evidence"]):
         current["gaps"].append("select_related")
     if compare is not None:
-        current["comparison"] = _comparison(current, history, refs[compare])
+        current["comparison"] = _comparison(current, history, refs[compare], also)
         if current["comparison"].get("recheck_tasks"):
             tasks = set(current["comparison"]["recheck_tasks"])
             for link in current.get("related", {}).get("explicit_links", []) + current["comparison"]["previous_links"]:
@@ -837,9 +874,9 @@ def trace(
     return current
 
 
-def query(target, ref="HEAD", related_ref=None, compare=None, events=False):
+def query(target, ref="HEAD", related_ref=None, compare=None, events=False, also=None):
     try:
-        return trace(target, ref, related_ref, compare, events)
+        return trace(target, ref, related_ref, compare, events, also)
     except (TraceError, GitError, GitMissing, subprocess.TimeoutExpired, OSError) as exc:
         return {"error": str(exc) if isinstance(exc, TraceError) else "git_error"}
 
@@ -849,6 +886,7 @@ def explain(code: str) -> str:
         "replacement_refs": tr(
             "trace.reason.replacement_refs", "обнаружена подмена объектов Git, требуется клон без replace"
         ),
+        "unlinked_target": tr("trace.unlinked_target", "нужны связанные задача и требование одной спецификации"),
         "comparison_incomplete": tr("trace.comparison_incomplete", "объект недоступен в прежнем дереве"),
         "comparison_identity": tr("trace.comparison_identity", "не подтверждено совпадение проекта или UID"),
         "related_project": tr("trace.related_project", "проект связанного дерева не совпадает или неизвестен"),
@@ -940,6 +978,34 @@ def render(report: dict) -> str:
             f"  {label}  {row['suite']} · {row['test']}  {row['result']} @{row['sha'][:10]}  "
             f"{row['task']} → {row['req']}  #{row['line']}"
         )
+
+    def show_incomplete(summary, commit):
+        targets = " + ".join(summary["targets"])
+        refs = {group: [] for group in summary["counts"]}
+        for row in summary["rows"]:
+            refs[row["relation"]].append(f"#{row['line']}")
+
+        def group_text(group):
+            count = summary["counts"][group]
+            return f"{count} ({', '.join(refs[group])})" if count else "0"
+
+        counts = tr(
+            "trace.incomplete_counts",
+            "Неполные результаты по журналу: прямые {direct}, общие {spec}, другие связи {other}, непроверенные {unresolved}",
+            direct=group_text("direct"),
+            spec=group_text("spec"),
+            other=group_text("other"),
+            unresolved=group_text("unresolved"),
+        )
+        lines.append(f"{counts}  [{targets} @{commit[:10]}]")
+        if missing := summary.get("unavailable_target"):
+            lines.append(
+                tr("trace.unavailable_target", "  В этом снимке нет подтверждённой связи с {target}", target=missing)
+            )
+
+    show_incomplete(report["incomplete_results"], report["commit"])
+    if previous := report.get("comparison", {}).get("previous"):
+        show_incomplete(previous["incomplete_results"], report["comparison"]["commit"])
 
     if any(report["latest_runs"].values()):
         lines.append(
@@ -1089,7 +1155,7 @@ def render(report: dict) -> str:
 
 
 def command(args) -> int:
-    answer = query(args.target, args.ref, args.related_ref, args.compare, args.events)
+    answer = query(args.target, args.ref, args.related_ref, args.compare, args.events, args.also)
     if "error" in answer:
         reason = answer["error"]
         if args.json:
@@ -1106,6 +1172,7 @@ def register(sub) -> None:
     parser.add_argument("target", help=tr("trace.target", "полный ключ, например feat-math#REQ-01 или feat-math#T-01"))
     parser.add_argument("--ref", default="HEAD", help=tr("trace.ref", "ревизия Git, по умолчанию HEAD"))
     parser.add_argument("--json", action="store_true", help=tr("trace.json", "вывести отчёт в JSON"))
+    parser.add_argument("--also", help=tr("trace.also", "добавить связанную цель только в сводку неполных результатов"))
     parser.add_argument("--related-ref", help=tr("trace.related", "найти связи в другом дереве Git"))
     parser.add_argument("--compare", help=tr("trace.compare", "сравнить с прежней ревизией"))
     parser.add_argument(

@@ -32,6 +32,20 @@ Check `evidence[].relation` in JSON. Start with failed `direct` results. A row m
 
 If a graph answer has `coverage.complete=false`, check `coverage.reason` and `coverage.source`. Compare the working file fingerprint (`requested_fingerprint`) with the snapshot fingerprint (`read_fingerprint`). The `coverage.local_head` field gives the local commit when the hint was generated, or `null` if unavailable. The command in `hint` reads a committed revision. Check uncommitted changes separately. HEAD does not identify the commit used to build the graph.
 
+### Finding incomplete results
+
+A journal without explicit test labels can have six general 0/1 entries and an empty `latest_failures` list. The `incomplete_results` summary counts every K/N entry where K is less than N. Its `counts` separate direct matches (`direct`), general results for the specification (`spec`), other verified links (`other`) and links that could not be verified (`unresolved`). A zero count alone does not establish success.
+
+To review a task and its linked requirement together, use their full keys from the same specification. In MCP, pass the second key as `also`.
+
+```sh
+sdd trace feat-favorites#T-01 --also feat-favorites#REQ-01 --compare main --json
+```
+
+The summary lists the selected keys in `targets`. A direct link to either target counts once, even when it matches both. Separate entries on the same SHA stay separate. Open the journal named by `source`. Each item in `rows` gives the `line`, `relation` and full `sha` or `null` if the commit could not be resolved. The text view marks line numbers with #.
+
+Only the summary combines targets. Detailed `evidence`, latest runs, failures and the delta still refer to the first target. An unlinked pair in the current revision returns an error. The earlier summary in `comparison.previous.incomplete_results` uses that revision’s own journal. If the link did not exist then, `unavailable_target` identifies the second target and the summary covers the first one alone.
+
 ## Comparing revisions and following dependencies
 
 ```sh

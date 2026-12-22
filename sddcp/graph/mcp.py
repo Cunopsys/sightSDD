@@ -499,16 +499,21 @@ def trace(core_id: str) -> dict:
 @mcp.describe(
     lambda: tr(
         "trace.mcp",
-        "Прочитать связи требования или задачи по полному ключу и ревизии Git, при необходимости сопоставить два дерева.",
+        "Прочитать связи требования или задачи по полному ключу и ревизии Git, сопоставить два дерева. Параметр also добавляет связанную цель только в сводку неполных результатов.",
     )
 )
 def requirement_trace(
-    target: str, ref: str = "HEAD", related_ref: str | None = None, compare: str | None = None, events: bool = False
+    target: str,
+    ref: str = "HEAD",
+    related_ref: str | None = None,
+    compare: str | None = None,
+    events: bool = False,
+    also: str | None = None,
 ) -> dict:
     # Local Git is authoritative. The graph freshness wrapper checks a different tree.
     from ..core.trace import query
 
-    return query(target, ref, related_ref, compare, events)
+    return query(target, ref, related_ref, compare, events, also)
 
 
 @mcp.tool()
