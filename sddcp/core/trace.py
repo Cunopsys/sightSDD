@@ -285,6 +285,7 @@ _SCOPE = re.compile(
     r"^\w[\w-]*\s+(?:\d+/\d+|ok|OK)\s+trace\[task=(?P<task>T-\d+) req=(?P<req>(?:REQ|NFR)-\d+) "
     r"test=(?P<test>[A-Za-z0-9_][A-Za-z0-9_:./-]{0,255})"
     r"(?: extent=(?P<extent>full|partial))?"
+    r"(?: kind=(?P<kind>single|group))?"
     r"(?: needs=(?P<needs>[a-z0-9-]+#T-\d+)@(?P<needed_sha>" + _OID + r"))?\](?:\s|$)"
 )
 
@@ -351,12 +352,19 @@ def _scope_tests(rows, journal, history, spec, project, uid, pairs, selected, ga
             gaps.append("unverified_label")
             continue
         # Вторая цель может включить в сводку проверку, не меняя публичные поля evidence первой цели.
-        series_keys[row["line"]] = (*pair, label["test"], record["suite"], label["extent"] or "unknown")
+        series_keys[row["line"]] = (
+            *pair,
+            label["test"],
+            record["suite"],
+            label["extent"] or "unknown",
+            label["kind"] or "unknown",
+        )
         if pair not in selected:
             row.update(relation="other", other_task=pair[0], other_req=pair[1])
             continue
         row.update({k: v for k, v in label.groupdict().items() if v is not None}, scope="test", relation="direct")
         row.setdefault("extent", "unknown")
+        row.setdefault("kind", "unknown")
     if any(row["relation"] == "direct" for row in rows):
         gaps.remove("no_explicit_test_link")
     return series_keys
@@ -447,10 +455,10 @@ def _outcome(result):
     return "passed" if passed == total and total > 0 else "unknown"
 
 
-def _incomplete_results(rows, source, target, also, pairs, series_keys):
+def _incomplete_results(rows, source, target, also, pairs, series_keys, commit):
     """Каждая строка одного снимка относится ровно к одной группе в сводке."""
     counts = dict.fromkeys(("direct", "spec", "other", "unresolved"), 0)
-    summary = dict(targets=[target], source=source, counts=counts, rows=[])
+    summary = dict(targets=[target], source=source, snapshot_sha=commit, counts=counts, rows=[])
     linked = None
     if also is not None:
         spec, key = identity(target)
@@ -477,8 +485,8 @@ def _incomplete_results(rows, source, target, also, pairs, series_keys):
         key = series_keys[line]
         if outcome == "incomplete":
             if key not in series:
-                task, req, test, suite, extent = key
-                series[key] = dict(task=task, req=req, test=test, suite=suite, extent=extent, lines=[])
+                task, req, test, suite, extent, kind = key
+                series[key] = dict(task=task, req=req, test=test, suite=suite, extent=extent, kind=kind, lines=[])
             series[key]["lines"].append(line)
         if key in series:
             series[key]["latest"] = dict(line=line, sha=row["sha"], result=row["result"], outcome=outcome)
@@ -500,7 +508,7 @@ def _latest_failures(rows):
         group = (row["suite"], row["extent"])
         if group in failures:
             continue
-        key = (row["task"], row["req"], row["test"], *group)
+        key = (row["task"], row["req"], row["test"], row["kind"], *group)
         later = latest.get(key)
         latest.setdefault(key, row)
         if _outcome(row["result"]) != "incomplete":
@@ -514,7 +522,7 @@ def _latest_failures(rows):
 
 def _evidence_delta(previous, current):
     """Match direct records as a multiset. The journal line and applicability can change."""
-    fields = ("task", "req", "test", "sha", "suite", "result", "extent", "who", "ts", "needs", "needed_sha")
+    fields = ("task", "req", "test", "sha", "suite", "result", "extent", "kind", "who", "ts", "needs", "needed_sha")
 
     def index(rows):
         by_key = {}
@@ -599,7 +607,7 @@ def _snapshot(spec, key, commit, shared=None, also=None):
         evidence=evidence,
         latest_runs=_latest_runs(evidence),
         latest_failures=_latest_failures(evidence),
-        incomplete_results=_incomplete_results(evidence, paths[2], target, also, pairs, series_keys),
+        incomplete_results=_incomplete_results(evidence, paths[2], target, also, pairs, series_keys, commit),
         integrations=integrations,
         gaps=list(dict.fromkeys(gaps)),
         sources=["git"],
@@ -998,13 +1006,21 @@ def render(report: dict) -> str:
         "unknown": tr("trace.extent_unknown", "Объём неизвестен"),
     }
 
+    kinds = {
+        "single": tr("trace.kind_single", "одиночная проверка"),
+        "group": tr("trace.kind_group", "группа проверок"),
+        "unknown": tr("trace.kind_unknown", "вид не указан"),
+    }
+
     def run_line(label, row):
+        kind = "" if row["kind"] == "unknown" else " · " + kinds[row["kind"]]
         return (
             f"  {label}  {row['suite']} · {row['test']}  {row['result']} @{row['sha'][:10]}  "
-            f"{row['task']} → {row['req']}  #{row['line']}"
+            f"{row['task']} → {row['req']}  #{row['line']}{kind}"
         )
 
-    def show_incomplete(summary, commit):
+    def show_incomplete(summary):
+        commit = summary["snapshot_sha"]
         targets = " + ".join(summary["targets"])
         refs = {group: [] for group in summary["counts"]}
         for row in summary["rows"]:
@@ -1023,13 +1039,21 @@ def render(report: dict) -> str:
             unresolved=group_text("unresolved"),
         )
         lines.append(f"{counts}  [{targets} @{commit[:10]}]")
+        totals = summary["latest_counts"]
+        lines.append(
+            tr(
+                "trace.series_counts",
+                "Только {targets} · Серий с неполными результатами — {count} · неполных строк других связей {other}",
+                targets=targets,
+                count=summary["series_count"],
+                other=summary["counts"]["other"],
+            )
+        )
         if summary["series"]:
-            totals = summary["latest_counts"]
             lines.append(
                 tr(
-                    "trace.series_counts",
-                    "Серий с неполными результатами — {count}. Последний результат успешен у {passed}, неполный у {incomplete}, неизвестен у {unknown}",
-                    count=summary["series_count"],
+                    "trace.series_outcomes",
+                    "Последний результат успешен у {passed}, неполный у {incomplete}, неизвестен у {unknown}",
                     passed=totals["passed"],
                     incomplete=totals["incomplete"],
                     unknown=totals["unknown"],
@@ -1046,12 +1070,14 @@ def render(report: dict) -> str:
                 lines.append(
                     tr(
                         "trace.series_row",
-                        "  {task} → {req}  {suite} · {test}  {extent}  неполные {refs}  последний результат {result} #{line} @{sha}",
+                        "  {task} → {req}  {suite} · {test}  {extent} · {kind}  неполные {refs}  последний результат {result} #{line}  снимок @{snapshot} · проверка @{sha}",
                         task=item["task"],
                         req=item["req"],
                         suite=item["suite"],
                         test=item["test"],
                         extent=extents[item["extent"]],
+                        kind=kinds[item["kind"]],
+                        snapshot=commit[:10],
                         refs=", ".join(f"#{n}" for n in item["lines"]),
                         result=outcomes[last["outcome"]],
                         line=last["line"],
@@ -1063,9 +1089,9 @@ def render(report: dict) -> str:
                 tr("trace.unavailable_target", "  В этом снимке нет подтверждённой связи с {target}", target=missing)
             )
 
-    show_incomplete(report["incomplete_results"], report["commit"])
+    show_incomplete(report["incomplete_results"])
     if previous := report.get("comparison", {}).get("previous"):
-        show_incomplete(previous["incomplete_results"], report["comparison"]["commit"])
+        show_incomplete(previous["incomplete_results"])
 
     if any(report["latest_runs"].values()):
         lines.append(
@@ -1124,7 +1150,7 @@ def render(report: dict) -> str:
         elif entry["relation"] == "unresolved":
             lines.append(tr("trace.scope_unknown", "    Область записи не установлена для этого запроса"))
         if entry.get("test"):
-            lines.append(f"    {entry['task']}  {entry['req']}  {entry['test']}")
+            lines.append(f"    {entry['task']}  {entry['req']}  {entry['test']}  {kinds[entry['kind']]}")
         for tip, delta in entry.get("merge_tips", {}).items():
             lines.append(f"    → @{tip[:10]}  {explain(delta)}")
     for item in report["integrations"]:

@@ -240,11 +240,28 @@ def _covered_answer(fn, *args, **kwargs) -> dict:
         if fresh["stale"] is not False:
             fresh["note"] = unknown
         head = _local_head()
-        fresh["hint"] = tr(
-            "graph.trace_hint",
-            "Сверьте файлы рабочей копии. Для проверки задачи или требования в коммите выполните "
-            "sdd trace <spec>#<id> --ref {sha}. Локальный HEAD не определяет версию графа.",
-            sha=head or "<SHA>",
+        if reason == "fingerprint_mismatch":
+
+            def short(value):
+                return value[:12] if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) else "?"
+
+            guidance = tr(
+                "graph.mismatch_hint",
+                "Отпечатки различаются. Рабочая копия {local}, граф {graph}. Пустой ответ не исключает связей. Сверьте изменения в Git.",
+                local=short(requested),
+                graph=short(meta.get("fingerprint")),
+            )
+        else:
+            guidance = tr("graph.check_files", "Сверьте файлы рабочей копии.")
+        fresh["hint"] = (
+            guidance
+            + " "
+            + tr(
+                "graph.trace_hint",
+                "Для проверки задачи или требования в коммите выполните "
+                "sdd trace <spec>#<id> --ref {sha}. Локальный HEAD не определяет версию графа.",
+                sha=head or "<SHA>",
+            )
         )
         if "error" in answer and reason not in {"graph_unavailable", "query_failed"}:
             answer["error"] = (

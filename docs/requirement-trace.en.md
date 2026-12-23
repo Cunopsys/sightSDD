@@ -30,7 +30,7 @@ Check `evidence[].relation` in JSON. Start with failed `direct` results. A row m
 
 `status_transition.by` names the author of the status change commit. In local approvals mode, `local_approval.by` names the reviewer recorded in the latest matching gate entry if its document hash matches the selected revision. Without a verified record, `local_approval` is `null`. A mismatch raises `approval_mismatch`. Check authority and MR decisions separately.
 
-If a graph answer has `coverage.complete=false`, check `coverage.reason` and `coverage.source`. Compare the working file fingerprint (`requested_fingerprint`) with the snapshot fingerprint (`read_fingerprint`). The `coverage.local_head` field gives the local commit when the hint was generated, or `null` if unavailable. The command in `hint` reads a committed revision. Check uncommitted changes separately. HEAD does not identify the commit used to build the graph.
+If a graph answer has `coverage.complete=false`, check `coverage.reason` and `coverage.source`. Compare the working file fingerprint (`requested_fingerprint`) with the snapshot fingerprint (`read_fingerprint`). The `coverage.local_head` field gives the local commit when the hint was generated, or `null` if unavailable. The command in `hint` reads a committed revision. Check uncommitted changes separately. HEAD does not identify the commit used to build the graph. For `fingerprint_mismatch`, the hint shows the prefixes of the working copy and graph fingerprints. Even an empty result cannot rule out dependencies. Check source files in Git. The query leaves the shared graph unchanged.
 
 ### Finding incomplete results
 
@@ -50,7 +50,9 @@ Only the summary combines targets. Detailed `evidence`, latest runs, failures an
 
 Suppose ten incomplete direct results belong to six series. Four series passed on their latest run and two still have incomplete results. The summary shows `counts.direct = 10`, `series_count = 6` and `latest_counts` with four `passed` and two `incomplete`.
 
-Only direct checks with at least one incomplete result appear in `series`. Runs belong to the same series when the task, requirement, test name, suite and extent match. Each series lists the incomplete journal lines in `lines`. The last entry in journal order appears in `latest` with its line number, SHA, result and `outcome`. Check the original label and coverage. One name can represent a group of tests, especially when the extent is unknown.
+Only direct checks with at least one incomplete result appear in `series`. Runs belong to the same series when the task, requirement, test name, suite, extent and kind match. Each series lists the incomplete journal lines in `lines`. The last entry in journal order appears in `latest` with its line number, SHA, result and `outcome`. Check the original label and coverage. One name can represent a group of tests, especially when the extent is unknown.
+
+Check `targets` first. A selected task with zero series can still have 16 incomplete rows for other links in `counts.other`. Several rows can describe the same problem. In each `incomplete_results`, `snapshot_sha` identifies the revision of the journal. Each `series[].latest.sha` identifies the commit of the latest observation, which can predate the snapshot.
 
 `OK` and equal positive counts give `passed`. Fewer passes than the declared total give `incomplete`. Values such as 0/0, 2/1 or fractions with unreadable numbers give `unknown`. A later pass preserves the history. Reviewers decide when to close an issue.
 
@@ -100,22 +102,24 @@ Both directions require committed journals, a matching project and stable spec U
 
 ### What did the run cover?
 
-After `test`, use `extent=full` for the entire declared suite or `extent=partial` for a subset. Put the marker before `needs`. Batch files use the same order. For example, a developer runs the whole suite, changes the code and then checks only the add action. Record each result at its own tested commit.
+Use `kind=single` for one test or `kind=group` for a group. Omitting this optional field gives `unknown`, even for 1/1. Kind and extent are independent. A successful group run does not count as a recheck of an individual test. Older readers cannot verify labels with this field. Upgrade readers before using it.
+
+After `test`, use `extent=full` for the entire declared suite or `extent=partial` for a subset. After `test`, keep the optional fields in order — `extent`, `kind`, `needs`. Batch files use the same order. For example, a developer runs the whole suite, changes the code and then checks only the add action. Record each result at its own tested commit.
 
 ```sh
-sdd task evidence feat-favorites "unit 18/20 trace[task=T-01 req=REQ-01 test=favorites extent=full]"
-sdd task evidence feat-favorites "unit 3/3 trace[task=T-01 req=REQ-01 test=add_item extent=partial]"
+sdd task evidence feat-favorites "unit 18/20 trace[task=T-01 req=REQ-01 test=favorites extent=full kind=group]"
+sdd task evidence feat-favorites "unit 3/3 trace[task=T-01 req=REQ-01 test=add_item extent=partial kind=single]"
 ```
 
 The 3/3 result leaves the two earlier failures unresolved. The author declares the extent. Without a marker the extent is unknown, even if the name contains `Full`. For the selected target, `latest_runs` shows the last direct record in journal order for each extent (`full`, `partial`, `unknown`). Missing entries are `null`. The summary groups records by target across suites. All results remain in `evidence`.
 
 When two suites run on subsets, one can replace the other in `latest_runs.partial`. For each `suite` and `extent` pair, `latest_failures` keeps the last direct result where fewer checks passed than the total. For example, a `ci-local 0/1` coverage failure remains visible alongside a partial `unit 0/4` and a full `unit 385/389`. A later success does not erase the earlier failure. To assess the current state, check `sha`, `source` and `line` against subsequent records. When comparing snapshots, see `comparison.previous.latest_failures` for the earlier list.
 
-If a test ran again, the failure includes a “Recheck” reference. For example, 0/4 on line 12 followed by 4/4 on line 19 gives “Recheck #19”. If the result already appears above, the reference points to it without repeating it. In JSON, the optional `recheck` object in `latest_failures` gives the `source`, `line`, `sha`, `result` and `extent` of the most recent direct check after the failure in that snapshot’s journal. The task, requirement, test, suite and extent must match. The field is absent if there is no match. Two `unknown` labels match. Check what actually ran and whether the result applies to the current code before closing an issue.
+If a test ran again, the failure includes a “Recheck” reference. For example, 0/4 on line 12 followed by 4/4 on line 19 gives “Recheck #19”. If the result already appears above, the reference points to it without repeating it. In JSON, the optional `recheck` object in `latest_failures` gives the `source`, `line`, `sha`, `result` and `extent` of the most recent direct check after the failure in that snapshot’s journal. The task, requirement, test, suite, extent and kind must match. The field is absent if there is no match. Two `unknown` labels match. Check what actually ran and whether the result applies to the current code before closing an issue.
 
 With `--compare`, inspect `comparison.evidence_delta`. The `transitions` list shows existing records whose difference from the tree changed (`before` → `after`). The `added` and `removed` lists show which records entered or left the set of direct links. For example, after a code change and a rerun, an older record may move from `journal_only` to `changed` while the new record appears in `added`.
 
-The `key` includes the task, requirement, test, code SHA, suite, result, extent, author, timestamp and explicit dependency. Changing a key produces a removal and an addition. Repeated entries count separately. Use `previous_line` and `line` to find records in the old and current journals, for example to check whether a task edit broke a link.
+The `key` includes the task, requirement, test, code SHA, suite, result, extent, kind, author, timestamp and explicit dependency. Changing a key produces a removal and an addition. Repeated entries count separately. Use `previous_line` and `line` to find records in the old and current journals, for example to check whether a task edit broke a link.
 
 ### Record several results
 
