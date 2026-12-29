@@ -3,7 +3,7 @@
     sdd init <name> [--lang ru|en]       новый проект из чистого шаблона
     sdd template sync|check              шаблон из файлов платформы (только в репозитории платформы)
     sdd task done <spec-id>#T-NN         отметка [x] на main (интегратор)
-    sdd validate [--fix]                 sdd graph ingest|enable|disable|status|gc|snapshot
+    sdd validate [--fix]                 sdd graph ingest|enable|disable|status|gc|snapshot|impact|why
     sdd new <type> <slug> [--owner]      sdd coord ready|claim|renew|release|list|changes|allocate|emit|status|init
                                          sdd coord run -- <cmd>  (лизы holder'а продлеваются, пока идёт команда)
     sdd queue enqueue <spec> --head <sha> --base <sha>   заявка на влитие: id и SHA вместо «готов к влитию»
@@ -32,7 +32,7 @@ HELP_EN = """`sdd` — project workflow, graph, coordination, MCP servers, hooks
     sdd init <name> [--lang ru|en]       create a project from a clean template
     sdd template sync|check              rebuild or verify the template in the platform repository
     sdd task done <spec-id>#T-NN         mark a task [x] on main (integrator)
-    sdd validate [--fix]                 sdd graph ingest|enable|disable|status|gc|snapshot
+    sdd validate [--fix]                 sdd graph ingest|enable|disable|status|gc|snapshot|impact|why
     sdd new <type> <slug> [--owner]      sdd coord ready|claim|renew|release|list|changes|allocate|emit|status|init
                                          sdd coord run -- <cmd>  (renew the holder's leases while the command runs)
     sdd queue enqueue <spec> --head <sha> --base <sha>   request a merge by ID and SHA
@@ -391,7 +391,10 @@ def main(argv: list[str] | None = None) -> int:
         # задавать язык подсказок, но его ошибка не меняет вердикт о другой версии.
         revision_check = argv[:2] in (["hook", "pre-commit"], ["hook", "commit-range"], ["gates", "check"])
         version_report = argv[:1] == ["version"] and "--pin" not in argv and exc.__cause__ is not None
-        if not revision_check and not version_report and argv[:1] != ["trace"]:
+        graph_ref = argv[:2] in (["graph", "impact"], ["graph", "why"]) and any(
+            x == "--ref" or x.startswith("--ref=") for x in argv[2:]
+        )
+        if not revision_check and not version_report and not graph_ref and argv[:1] != ["trace"]:
             print(f"[ERROR] {exc}", file=sys.stderr)
             return 2
         selected = i18n.select(existing=True, personal=personal)

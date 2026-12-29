@@ -87,6 +87,14 @@ def invalidate_names() -> None:
 def guarded(fn):
     @functools.wraps(fn)
     def wrapper(*a, **kw):
+        if fn.__name__ in {"impact", "why"}:
+            ref = kw.pop("ref", None)
+            worktree = kw.pop("worktree", False)
+            if ref is not None or worktree:
+                from .snapshot import query
+
+                key = a[0] if a else kw["resource_id" if fn.__name__ == "impact" else "node_id"]
+                return query(fn.__name__, key, ref, worktree)
         _trace_graph_call(fn.__name__)
         invalidate_names()  # перед КАЖДЫМ инструментом: через эту обёртку проходят все
         if fn.__name__ in {"impact", "why", "trace"}:
@@ -345,10 +353,10 @@ def q(query: str, params: dict | None = None) -> list[list]:
         "graph.mcp.impact.description",
         """Impact-анализ ресурса (kind:name из реестра ресурсов, `specs/resources.md` — гейт `registry`): транзитивно
     зависящие ресурсы, спеки и открытые задачи, использующие его (USES), ADR (CONCERNS).
-    Запускать до плана и перед claim задач, трогающих ресурс.""",
+    Запускать до плана и перед claim задач, трогающих ресурс. Для локального чтения укажите ref (коммит, HEAD) или worktree=true.""",
     )
 )
-def impact(resource_id: str) -> dict:
+def impact(resource_id: str, *, ref: str | None = None, worktree: bool = False) -> dict:
     root = q("MATCH (r:Resource {id: $id}) RETURN r", {"id": resource_id})
     if not root:
         known = [r[0] for r in q("MATCH (r:Resource) RETURN r.id ORDER BY r.id")]
@@ -395,10 +403,10 @@ def impact(resource_id: str) -> dict:
     lambda: tr(
         "graph.mcp.why.description",
         """Почему так устроено: для спеки (<type>-<slug>) — ADR и происхождение (origin);
-    для ресурса (kind:name) — через спеки, которые его используют, и ADR о нём.""",
+    для ресурса (kind:name) — через спеки, которые его используют, и ADR о нём. Для локального чтения укажите ref (коммит, HEAD) или worktree=true.""",
     )
 )
-def why(node_id: str) -> dict:
+def why(node_id: str, *, ref: str | None = None, worktree: bool = False) -> dict:
     spec_ids = [node_id]
     if node_id.startswith("ADR-"):  # цепочка ADR → ресурсы → спеки: id ADR среди спек не ищется
         adr = q("MATCH (a:ADR {id: $id}) RETURN a", {"id": node_id})

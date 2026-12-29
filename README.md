@@ -67,7 +67,7 @@ New projects use English by default. Add `--lang ru` to create one in Russian. T
 ## How the platform works
 
 - **[SDD/](SDD/)** holds requirements, plans and acceptance criteria. Profiles in `SDD/profiles/` define the rules for development, DevOps, architecture, analysis and operations.
-- **Knowledge graph** (FalkorDB) — the `sdd-graph` MCP server provides `impact`, `why`, `history`, `trace`, `orphans`, `lessons`, `graph_status` and `graph_query`. The MCP tool `requirement_trace` reads Git history. Use `sdd graph` to build and manage the graph with `ingest`, `enable`, `disable`, `status`, `gc` and `snapshot`. See the [graph schema](docs/graph-schema.en.md).
+- **Knowledge graph** (FalkorDB) — the `sdd-graph` MCP server provides `impact`, `why`, `history`, `trace`, `orphans`, `lessons`, `graph_status` and `graph_query`. The MCP tool `requirement_trace` reads Git history. The `sdd graph` commands include `ingest`, `enable`, `disable`, `status`, `gc`, `snapshot` and the local queries `impact` and `why`. See the [graph schema](docs/graph-schema.en.md).
 - **Coordination** (PostgreSQL, `sdd coord`) lets an agent select available work, claim a task for a limited time, renew the lease and release it. The [coordination contract](docs/coordination-contract.en.md) describes `ready · claim · renew · release · review · changes`.
 
 Files define the work. The coordination database tracks who is doing it. The graph is a searchable index you can rebuild from the files.
@@ -301,6 +301,8 @@ Before requiring review between two tasks in one spec, upgrade all clients that 
 When a reviewer enables the [rule for starting the next task](docs/coordination-contract.en.md), `chain_ready` only indicates that dependencies are ready. To block the next start, the reviewer records a request for changes (`return`). A message alone has no effect on access. After the fix, request review of the new revision. The reviewer accepts the tested SHA (`accept`) and separately authorizes one start (`grant`). The executor can then claim the task. Check integration separately. Without this rule, the workflow stays the same.
 
 ### Check the graph against your working branch
+
+Use `sdd graph impact cmp:store --ref HEAD` to review a commit or `sdd graph why cmp:store --worktree` to include uncommitted changes. Replace `cmp:store` with your resource ID. Both commands work offline.
 
 Run `sdd graph snapshot` from the project root and open the HTML file at the path shown. This reads the working files without writing to the shared database. For `impact`, `why` and `trace`, check `coverage.complete`. When it is `false`, an empty list cannot rule out dependencies. Compare the changes with Git or [build a separate graph](docs/graph-schema.en.md).
 

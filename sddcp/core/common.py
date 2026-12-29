@@ -1716,6 +1716,18 @@ class IndexTree:
             )
             at = nul + 1 + id_size
 
+    @classmethod
+    def from_files(cls, top: Path, files: dict[str, bytes]):
+        """Read a fixed set of regular files without consulting the index."""
+        tree = cls(top)
+        for name, data in files.items():
+            oid = hashlib.sha256(data).hexdigest()
+            tree._add("100644", oid, name)
+            tree._blobs[oid] = data
+        if tree._collided:
+            raise ValueError("unsupported_path")
+        return tree
+
     def _add(self, mode: str, sha: str, name: str) -> None:
         key = _index_form(name)
         if key in self._entries:
@@ -3445,7 +3457,7 @@ def write_indexes() -> None:
 SOURCE_DIRS = ("prd", "specs", "adr", "memory", "profiles")
 
 
-def fingerprint(root: Path = ROOT) -> str:
+def fingerprint(root: Path = ROOT, *, tree: IndexTree | None = None) -> str:
     """sha256 всех .md-источников графа: меняется файл — меняется отпечаток (graph_status).
 
     Порядок обхода задаётся кортежем компонентов (`parts`), а не сравнением `Path` и не склейкой пути в строку.
@@ -3462,13 +3474,15 @@ def fingerprint(root: Path = ROOT) -> str:
     h = hashlib.sha256()
     for d in SOURCE_DIRS:
         base = root / d
-        if not base.exists():
+        if not (tree.exists(base) if tree else base.exists()):
             continue
-        for p in sorted(base.rglob("*.md"), key=lambda q: q.relative_to(root).parts):
+        paths = tree.rglob(base, "*.md") if tree else base.rglob("*.md")
+        for p in sorted(paths, key=lambda q: q.relative_to(root).parts):
             if "templates" in p.parts or "prompts" in p.parts or "personal" in p.parts or p.name == "journal.md":
                 continue
             h.update(p.relative_to(root).as_posix().encode("utf-8"))
-            h.update(hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).digest())
+            data = tree.read_bytes(p) if tree else p.read_bytes()
+            h.update(hashlib.sha256(data.replace(b"\r\n", b"\n")).digest())
     return h.hexdigest()
 
 

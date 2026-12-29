@@ -2279,7 +2279,10 @@ MESSAGES = {
     "graph.cli.cmd_gc.4": "[ERROR] Graph not configured ({reason}) — {GRAPH_HINT}",
     "graph.cli.cmd_gc.5": "[ERROR] Prefix contains a wildcard %/_ ({value1}). Use a literal prefix",
     "graph.cli.cmd_gc.6": "[ERROR] A prefix without a trailing '-' ({value1}) would match other graphs. Confirm with --yes",
-    "graph.cli.register.1": "knowledge graph: ingest | enable | disable | status | gc | snapshot",
+    "graph.cli.query": "relationships at a commit or in the working tree",
+    "graph.cli.ref": "commit, branch, tag or HEAD",
+    "graph.cli.worktree": "files on disk including local changes",
+    "graph.cli.register.1": "knowledge graph: ingest | enable | disable | status | gc | snapshot | impact | why",
     "graph.cli.register.2": "rebuild the graph from SDD files",
     "graph.cli.register.3": "parse and summarize without a database",
     "graph.cli.register.4": "enable graph writes from this checkout (.sdd/graph-enabled marker)",
@@ -2432,12 +2435,12 @@ MESSAGES = {
     ),
     "graph.mcp.why.description": (
         "Explain the design. For a spec (<type>-<slug>), show ADRs and origin. For a resource (kind:name), follow the "
-        "specs that use it and the ADRs about it."
+        "specs that use it and the ADRs about it. For local reads, specify ref (commit, HEAD) or worktree=true."
     ),
     "graph.mcp.impact.description": (
         "Analyze a resource (kind:name from specs/resources.md, registry gate). List transitive dependents, specs and "
         "open tasks that use it (USES), and relevant ADRs (CONCERNS). Run before planning and before claiming tasks "
-        "that touch this resource."
+        "that touch this resource. For local reads, specify ref (commit, HEAD) or worktree=true."
     ),
     # coord.store
     "coord.store.check_shape.missing": "missing",

@@ -72,6 +72,23 @@ A stable SDD ID identifies each node. For nodes derived from documents, `source`
 
 ## Checking links on a working branch
 
+### Local queries without FalkorDB
+
+```bash
+sdd graph impact cmp:store --ref HEAD
+sdd graph why cmp:store --worktree
+```
+
+Replace `cmp:store` with a resource from your project. The `why` command also accepts spec and ADR IDs. For reviews, pass a commit SHA, local branch, tag or `HEAD` to `--ref`. For planning before a commit, use `--worktree`. This reads files on disk, including untracked files. When the index and disk differ, the disk version wins.
+
+Both commands return JSON and leave the shared graph intact. In MCP, call `impact(resource_id="cmp:store", ref="HEAD")` or `why(node_id="cmp:store", worktree=true)`. Pick one source. The CLI requires a choice. MCP keeps reading the shared graph when both options are omitted.
+
+Check `coverage.complete` and `error`. Local `coverage.source` is `git` or `worktree`. The resolved SHA appears in `coverage.commit`, which is `null` for the working tree. Two commits can share a `read_fingerprint` because it covers only graph input documents. Local `stale=false` refers to the selected snapshot. An unknown node returns `unknown_node`. For an unavailable revision, conflict or read failure, check `coverage.reason`. No shared result is substituted.
+
+In a new project without `prd/core.md`, the result lists available links with `complete=false` and `reason=missing_prd`. Complete the PRD for full coverage. In a partial clone, fetch the required Git objects first. Local queries never download them.
+
+### Shared builds and additional queries
+
 For `impact`, `why` and `trace`, check `coverage.complete` first. Only `true` lets you interpret an empty result as evidence that the checked sources contain no matching explicit links. When it is `false`, the result for this checkout is unknown. Treat any lists from the graph as hints, even when `stale` is `false`.
 
 - `source` names the FalkorDB graph. `build_id` identifies the build. If the build changes during a query, no single build can be identified.
@@ -82,7 +99,7 @@ The SHA-256 fingerprint covers the paths and contents of Markdown files on disk 
 
 1. In the intended checkout, inspect `git rev-parse HEAD`, `git status --short --untracked-files=all -- SDD` and `git ls-files -u -- SDD`. Resolve conflicts. Compare the links with the working files and `git diff HEAD -- SDD`. Inspect untracked files separately.
 2. Run `sdd graph ingest --dry-run`. If it passes, run `sdd graph snapshot`. Open the HTML file at the path shown in the output. Use `--out` to choose another path. Click a node in the local snapshot to see incoming and outgoing links. Neither command writes to a database.
-3. For the exact MCP queries use a **separate disposable FalkorDB instance**. Replace `PORT` with its local port. The test graph here is `branch-review`. Set `FALKOR_HOST=127.0.0.1`, `FALKOR_PORT=PORT` and `SDD_PROJECT=branch-review` for the build and a new graph server process in this checkout. Clear any inherited shared server password. Leave the coordination environment unchanged.
+3. For other MCP queries against the branch use a **separate disposable FalkorDB instance**. Replace `PORT` with its local port. The test graph here is `branch-review`. Set `FALKOR_HOST=127.0.0.1`, `FALKOR_PORT=PORT` and `SDD_PROJECT=branch-review` for the build and a new graph server process in this checkout. Clear any inherited shared server password. Leave the coordination environment unchanged.
 4. On that instance only, run `sdd graph ingest --host 127.0.0.1 --port PORT --graph branch-review`. After a successful build, start `sdd mcp graph` through your client. Check `coverage.source`, both fingerprints and completeness. Repeat the check if files change. Stop the disposable instance when finished.
 
 ## Edges

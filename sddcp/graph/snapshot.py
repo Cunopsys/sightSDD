@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import datetime
+import io
 import json
+import os
 import re
+import stat
+import subprocess
+from collections import defaultdict
 from pathlib import Path
 
 from ..core import common as sdd
 from ..i18n import doc_text, languages, tr
-from .ingest import Model
+from .ingest import EMPTY_FINGERPRINT, Model
 
 PALETTE = {
     "Spec": "#177E63",
@@ -159,3 +164,225 @@ def snapshot(out: str) -> int:
         )
     )
     return 0
+
+
+# Local queries share the parser and the index hook's context-local file reader.
+# They do not depend on FalkorDB, write a graph, or check out another branch.
+def _git(*args, data=None):
+    cmd = ["git", "--no-replace-objects", "-c", "core.warnAmbiguousRefs=true", *args]
+    p = subprocess.run(
+        cmd,
+        input=data,
+        capture_output=True,
+        timeout=60,
+        cwd=sdd.REPO,
+        # Older Git versions ignore GIT_NO_LAZY_FETCH. Deny transports as well.
+        env={
+            **os.environ,
+            "GIT_ALLOW_PROTOCOL": "",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+    )
+    if p.returncode or p.stderr:
+        raise ValueError("git_unavailable")
+    return p.stdout
+
+
+def _resolve(ref):
+    if not ref or ref.startswith("-") or any(ord(c) < 32 or c == ":" for c in ref) or not (sdd.REPO / ".git").exists():
+        raise ValueError("invalid_ref")
+    try:
+        sha = _git("rev-parse", "--verify", ref + "^{commit}").strip().decode("ascii")
+    except ValueError:
+        raise ValueError("invalid_ref") from None
+    if not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", sha):
+        raise ValueError("invalid_ref")
+    return sha
+
+
+def _committed(sha, dirs):
+    entries = {}
+    for line in _git("ls-tree", "-rz", sha, "--", *dirs).split(b"\0"):
+        if not line:
+            continue
+        meta, name = line.split(b"\t", 1)
+        mode, kind, oid = meta.split()
+        if mode not in (b"100644", b"100755") or kind != b"blob" or b"\\" in name:
+            raise ValueError("unsupported_path")
+        if name.lower().endswith(b".md"):
+            entries[name.decode("utf8")] = oid
+    stream = io.BytesIO(_git("cat-file", "--batch", data=b"".join(oid + b"\n" for oid in entries.values())))
+    result = {}
+    for name, oid in entries.items():
+        key, kind, size = stream.readline().split()
+        if key != oid or kind != b"blob":
+            raise ValueError("unreadable_source")
+        result[name] = stream.read(int(size))
+        if stream.read(1) != b"\n":
+            raise ValueError("unreadable_source")
+    return result
+
+
+def _disk(dirs):
+    if (sdd.REPO / ".git").exists() and _git("ls-files", "-u", "-z", "--", *dirs):
+        raise ValueError("git_conflict")
+    files = {}
+
+    def collect(path):
+        stat_info = path.lstat()
+        if (
+            stat.S_ISLNK(stat_info.st_mode)
+            or getattr(stat_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError("unsupported_path")
+        if stat.S_ISDIR(stat_info.st_mode):
+            for child in path.iterdir():
+                collect(child)
+        elif path.suffix.lower() == ".md":
+            if not stat.S_ISREG(stat_info.st_mode):
+                raise ValueError("unsupported_path")
+            files[path.relative_to(sdd.REPO).as_posix()] = path.read_bytes()
+
+    if sdd.ROOT.is_symlink() or getattr(sdd.ROOT.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("unsupported_path")
+    for d in dirs:
+        path = sdd.REPO / d
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        collect(path)
+    return files
+
+
+def _answer(tool, key, nodes, edges):
+    """Project the same relationship sets as the shared impact/why queries."""
+    label = nodes.get(key, (None,))[0]
+    if label not in ({"Resource"} if tool == "impact" else {"Spec", "Resource", "ADR"}):
+        return {"error": "unknown_node"}
+
+    def props(ids):
+        return [nodes[x][1] for x in sorted(ids)]
+
+    # Lessons also have RELATES_TO edges. Only an ADR can justify a decision.
+    forward, backward = defaultdict(set), defaultdict(set)
+    for a, r, b in edges:
+        if r == "RELATES_TO" and nodes[a][0] != "ADR":
+            continue
+        if r == "DEPENDS_ON" and nodes[a][0] != "Resource":
+            continue
+        if r in {"RELATES_TO", "DEPENDS_ON", "CONCERNS", "ORIGINATES_FROM"}:
+            forward[r, a].add(b)
+            backward[r, b].add(a)
+
+    def links(rel, ids, reverse=False):
+        index = backward if reverse else forward
+        return {other for item in ids for other in index.get((rel, item), ())}
+
+    resources = {key}
+    if label == "ADR":
+        resources = links("CONCERNS", {key})
+    elif tool == "impact":
+        frontier = {key}
+        while frontier:
+            frontier = links("DEPENDS_ON", frontier, True) - resources
+            resources.update(frontier)
+    parent = {b: a for a, r, b in edges if r == "HAS_TASK"}
+    uses = defaultdict(set)
+    tasks = set()
+    for a, r, b in edges:
+        if r == "USES" and b in resources:
+            uses[parent.get(a, a)].add(b)
+            if a in parent and nodes[a][1].get("state_hint") == "open":
+                tasks.add(a)
+    if tool == "impact":
+        return {
+            "resource": nodes[key][1],
+            "transitive_dependents": props(resources - {key}),
+            "specs_using": [nodes[x][1] | {"uses": sorted(uses[x])} for x in sorted(uses)],
+            "open_tasks": [nodes[t][1] | {"spec": parent[t]} for t in sorted(tasks)],
+            "related_adrs": props(links("CONCERNS", resources, True)),
+        }
+    if label == "ADR":
+        return {
+            "adr": nodes[key][1],
+            "resources": props(resources),
+            "related_specs": props(links("RELATES_TO", {key})),
+            "specs_using_resources": props(uses),
+        }
+    specs = [key] if label == "Spec" else sorted(uses)
+    chains = [
+        {
+            "spec": nodes[x][1],
+            "origins": props(links("ORIGINATES_FROM", {x})),
+            "adrs": props(links("RELATES_TO", {x}, True)),
+        }
+        for x in specs
+    ]
+    result = {"chains": chains}
+    if label == "Resource":
+        result["adrs_concerning_resource"] = props(links("CONCERNS", {key}, True))
+    return result
+
+
+def query(tool, key, ref=None, worktree=False):
+    """One explicit local source. No fallbacks to live files or the shared graph."""
+    coverage = {
+        "source": "worktree" if worktree else "git",
+        "commit": None,
+        "requested_fingerprint": None,
+        "read_fingerprint": None,
+        "complete": False,
+        "reason": None,
+    }
+    try:
+        if (ref is not None) == worktree:
+            raise ValueError("invalid_source")
+        dirs = [(sdd.ROOT.relative_to(sdd.REPO) / d).as_posix() for d in sdd.SOURCE_DIRS]
+        if worktree:
+            files = _disk(dirs)
+        else:
+            coverage["commit"] = _resolve(ref)
+            files = _committed(coverage["commit"], dirs)
+        with sdd.judging(sdd.IndexTree.from_files(sdd.REPO, files)) as tree:
+            fp = sdd.fingerprint(sdd.ROOT, tree=tree)
+            coverage.update(requested_fingerprint=fp, read_fingerprint=fp)
+            if fp == EMPTY_FINGERPRINT:
+                raise ValueError("empty_fingerprint")
+            model = Model(sdd.ROOT)
+            edges = model.build()
+            # A new project may have a registry but no PRD yet. Model.core
+            # emits one warning in that case. No other warning is waived.
+            missing_prd = not sdd.exists(sdd.PRD_CORE)
+            if (
+                model.broken
+                or len(model.warnings) > int(missing_prd)
+                or sdd.registry_problems()
+                or any(sdd.unparsed_tasks(spec) for spec in sdd.spec_dirs())
+                or tree.failure
+            ):
+                raise ValueError("invalid_model")
+            result = _answer(tool, key, model.nodes, edges)
+        if worktree and files != _disk(dirs):
+            raise ValueError("files_changed")
+        if missing_prd:
+            coverage["reason"] = "missing_prd"
+            return {**result, "coverage": coverage, "stale": "unknown", "ingested_at": None, "note": model.warnings[0]}
+        coverage["complete"] = True
+        return {**result, "coverage": coverage, "stale": False, "ingested_at": None}
+    except (ValueError, OSError, sdd.IndexReadError, subprocess.SubprocessError) as exc:
+        known = {
+            "invalid_source",
+            "invalid_ref",
+            "git_conflict",
+            "git_unavailable",
+            "unsupported_path",
+            "empty_fingerprint",
+            "invalid_model",
+            "files_changed",
+        }
+        reason = str(exc) if str(exc) in known else "unreadable_source"
+        coverage["reason"] = reason
+        return {"error": reason, "coverage": coverage, "stale": "unknown", "ingested_at": None}

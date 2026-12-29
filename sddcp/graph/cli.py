@@ -1,4 +1,4 @@
-"""`sdd graph ingest|enable|disable|status|gc|snapshot` — подкоманды графа знаний."""
+"""`sdd graph ingest|enable|disable|status|gc|snapshot|impact|why` — подкоманды графа знаний."""
 
 from __future__ import annotations
 
@@ -97,11 +97,31 @@ def cmd_gc(args) -> int:
     return 0
 
 
+def cmd_query(args) -> int:
+    from .snapshot import query
+
+    answer = query(args.graph_cmd, args.node, args.ref, args.worktree)
+    print(json.dumps(answer, ensure_ascii=False, indent=2))
+    return 1 if "error" in answer else 0
+
+
 def register(sub) -> None:
     p = sub.add_parser(
-        "graph", help=tr("graph.cli.register.1", "граф знаний: ingest | enable | disable | status | gc | snapshot")
+        "graph",
+        help=tr(
+            "graph.cli.register.1", "граф знаний: ingest | enable | disable | status | gc | snapshot | impact | why"
+        ),
     )
     s = p.add_subparsers(dest="graph_cmd", required=True)
+    for tool in ("impact", "why"):
+        query = s.add_parser(tool, help=tr("graph.cli.query", "связи по коммиту или рабочей копии"))
+        query.add_argument("node", metavar="ID")
+        source = query.add_mutually_exclusive_group(required=True)
+        source.add_argument("--ref", metavar="REV", help=tr("graph.cli.ref", "коммит, ветка, тег или HEAD"))
+        source.add_argument(
+            "--worktree", action="store_true", help=tr("graph.cli.worktree", "файлы на диске с локальными изменениями")
+        )
+        query.set_defaults(func=cmd_query)
     i = s.add_parser("ingest", help=tr("graph.cli.register.2", "пересобрать граф из файлов SDD"))
     i.add_argument("--dry-run", action="store_true", help=tr("graph.cli.register.3", "парсинг и сводка без БД"))
     i.add_argument("--host")
